@@ -1425,6 +1425,7 @@ async function main() {
   }
 
   let lastLogAt = Date.now();
+  const skuRetries = new Map();
   async function worker() {
     while (!abortedBy403 && !stoppedByDeadline) {
       if (Date.now() >= DEADLINE_MS) {
@@ -1455,6 +1456,16 @@ async function main() {
           queue.unshift(sku);
           await handleBackoff(r.status, r.headers.get("retry-after") || "");
           continue;
+        }
+
+        if (r.status === 502 || r.status === 503 || r.status === 504) {
+          const tries = (skuRetries.get(sku) || 0) + 1;
+          if (tries <= 3) {
+            skuRetries.set(sku, tries);
+            queue.unshift(sku);
+            await sleep(2000 * tries);
+            continue;
+          }
         }
 
         consecutiveCooldowns = 0;
@@ -1513,8 +1524,14 @@ async function main() {
           );
         }
       } catch (e) {
-        // Transient network hiccup — re-queue once with brief pause
-        await sleep(1500);
+        const tries = (skuRetries.get(sku) || 0) + 1;
+        if (tries <= 3) {
+          skuRetries.set(sku, tries);
+          queue.unshift(sku);
+          await sleep(2000 * tries);
+        } else {
+          console.warn(`[WARN] SKU ${sku} failed after 3 network retries: ${e?.message || e}`);
+        }
       }
     }
   }
@@ -1661,7 +1678,14 @@ async function main() {
   console.log(`[DONE] Run finished in ${durationMin}m. Alerts=${allAlerts.length}, PlainStubs=${plainStubsFound.length}`);
 }
 
-main().catch((err) => {
+main().catch(async (err) => {
   console.error("[FATAL]", err);
+  try {
+    if (TG_BOT_TOKEN && TG_CHAT_ID && !DRY_RUN) {
+      await sendTelegramText(
+        `<b>СБОЙ АВТО-СКАНЕРА FUNKO</b>\nВремя: ${escHtml(formatKztTime())}\nОшибка: <code>${escHtml(err?.message || String(err))}</code>`
+      );
+    }
+  } catch (_) {}
   process.exit(1);
 });

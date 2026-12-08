@@ -47,7 +47,7 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Run Funko 404 & 5 EAN Scanner
+      - name: Run Funko 404 & 5 EAN Scanner (with auto-retry)
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
@@ -58,10 +58,21 @@ jobs:
           WORKER_COUNT: "6"
           BASE_STAGGER_SEC: "0.18"
           MAX_RUNTIME_MIN: "120"
-        run: node scanner.mjs
+        run: |
+          for attempt in 1 2; do
+            echo "=== Attempt $attempt ==="
+            if node scanner.mjs; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 2 ]; then
+              echo "Scanner exited with error, retrying in 20 seconds..."
+              sleep 20
+            fi
+          done
+          exit 1
 
       - name: Save updated database back to repo
-        if: ${{ github.event.inputs.test_telegram_only != 'true' }}
+        if: ${{ always() && github.event.inputs.test_telegram_only != 'true' }}
         run: |
           if [ ! -f data/state.json.gz ]; then
             echo "No database file to commit."
