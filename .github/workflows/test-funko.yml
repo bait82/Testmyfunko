@@ -1,0 +1,32 @@
+name: Test Funko from GitHub Actions
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Funko and 5 EAN APIs
+        run: |
+          node -e '
+            const urls = [
+              ["Funko 97149", "https://funko.com/on/demandware.store/Sites-FunkoUS-Site/en_US/Product-Variation?pid=97149"],
+              ["Funko Sitemap", "https://funko.com/csitemap_index.xml"],
+              ["Palletfly", "https://api.palletfly.com/filter_product_listings?wholesale=true&brands=FUNKO&page=1&page_size=2&showOutOfStock=true&catalog=wholesale&format=json"],
+              ["Elbenwald", "https://elbenwald.de/search/suggest.json?q=8896989694&resources[type]=product&resources[limit]=2"],
+              ["KnihyDobrovsky", "https://www.knihydobrovsky.cz/vyhledavani?search=0889698969419"],
+              ["IBS", "https://www.ibs.it/algolia-search-config"]
+            ];
+            (async () => {
+              for (const [name, url] of urls) {
+                const r = await fetch(url);
+                console.log(name, "-> HTTP", r.status, "cf-mitigated:", r.headers.get("cf-mitigated") || "none");
+              }
+              const heo = await fetch("https://www.heo.com/api/articles", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ language: "en", offset: 0, limit: 2, overview: false, searchParams: "Me57_FCoS" })
+              });
+              console.log("Heo -> HTTP", heo.status);
+            })();
+          '
