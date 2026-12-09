@@ -1057,7 +1057,7 @@ let lastRecipientsSyncAt = 0;
 
 async function refreshRecipients(force = false) {
   if (!SUBSCRIBERS_API_URL || !WORKER_API_SECRET) return Array.from(activeRecipients);
-  if (!force && Date.now() - lastRecipientsSyncAt < 15 * 60 * 1000) {
+  if (!force && Date.now() - lastRecipientsSyncAt < 5000) {
     return Array.from(activeRecipients);
   }
   lastRecipientsSyncAt = Date.now();
@@ -1091,6 +1091,45 @@ async function refreshRecipients(force = false) {
     console.warn(`[TG] Could not fetch subscribers from Worker: ${e.message}`);
   }
   return Array.from(activeRecipients);
+}
+
+async function pushLiveEventToWorker(sku, type, rec, notes) {
+  if (DRY_RUN || !SUBSCRIBERS_API_URL || !WORKER_API_SECRET) return;
+  try {
+    const eventUrl = SUBSCRIBERS_API_URL.replace(/\/subscribers\/?$/, "/event");
+    const entry = {
+      ts: new Date().toISOString(),
+      sku,
+      type,
+      title: rec.name || rec.eanName || rec.series || `SKU ${sku}`,
+      name: rec.name || "",
+      eanName: rec.eanName || "",
+      boxNumber: rec.boxNumber || rec.eanBoxNumber || "",
+      price: rec.priceFormatted && rec.priceFormatted !== "—" ? rec.priceFormatted : rec.eanEurPrice || rec.eanWholesaleUsd || "",
+      series: rec.series || "",
+      license: rec.license || "",
+      isLimited: Boolean(rec.isLimited),
+      pieceCount: rec.loyaltyExclusivePieceCount || null,
+      notes: notes || [],
+      imgUrl: rec.hasPhotos ? rec.images[0] : rec.eanImageUrl || "",
+      photoCount: rec.photoCount || 0,
+      eanSources: rec.eanSources || [],
+      eanEta: rec.eanExactEta || "",
+      pdpLink: rec.pdpLink || `${FUNKO_ORIGIN}/${sku}.html`
+    };
+    await fetchWithTimeout(
+      eventUrl,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${WORKER_API_SECRET}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(entry)
+      },
+      8000
+    );
+  } catch (_) {}
 }
 
 async function markBlockedRecipient(chatId) {
@@ -1556,6 +1595,9 @@ async function main() {
       eanSources: Array.isArray(rec.eanSources) ? [...rec.eanSources] : [],
       eanLinks: rec.eanLinks ? { ...rec.eanLinks } : {}
     };
+
+    // Push to Cloudflare Worker KV immediately so /day, /week, /photos see it within 1 second (no waiting for git push!)
+    pushLiveEventToWorker(sku, type, recSnap, freshNotes);
 
     if (liveSentCount < MAX_INDIVIDUAL_ALERTS) {
       liveSentCount++;
