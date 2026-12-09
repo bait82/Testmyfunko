@@ -1282,8 +1282,15 @@ async function main() {
 
   const { itemsMap, eanDict, hasPriorBaseline } = loadState();
   const isInitialBaseline = !hasPriorBaseline;
-  const alertsMap = new Map(); // sku -> highest-priority event
+  const alertsMap = new Map(); // sku -> highest-priority event (for run stats)
   const plainStubsFound = [];
+
+  // Real-time non-blocking Telegram delivery queue: sends each SKU change immediately without waiting for scan end!
+  const liveTgQueue = [];
+  const overflowAlerts = [];
+  const sentNotesBySku = new Map();
+  let liveSentCount = 0;
+  let tgDrainingPromise = null;
 
   const PRIORITY = {
     new_photo_leak: 100,
@@ -1295,15 +1302,70 @@ async function main() {
     new_extra_data: 55
   };
 
+  function kickTelegramDrain() {
+    if (tgDrainingPromise || isInitialBaseline) return;
+    if (!DRY_RUN && (!TG_BOT_TOKEN || !TG_CHAT_ID)) return;
+    tgDrainingPromise = (async () => {
+      while (liveTgQueue.length > 0) {
+        const ev = liveTgQueue.shift();
+        try {
+          const { caption, imgUrl } = formatAlertCard(ev);
+          if (imgUrl) {
+            await sendTelegramPhotoCard(imgUrl, caption);
+          } else {
+            await sendTelegramText(caption, true);
+          }
+        } catch (e) {
+          console.error(`[TG-LIVE] Failed to send SKU ${ev.rec?.sku}:`, e?.message || e);
+        }
+      }
+      tgDrainingPromise = null;
+    })();
+  }
+
+  async function drainTelegramQueue() {
+    while (liveTgQueue.length > 0 || tgDrainingPromise) {
+      kickTelegramDrain();
+      if (tgDrainingPromise) await tgDrainingPromise;
+    }
+  }
+
   function registerAlert(sku, type, rec, notes) {
+    const cleanNotes = Array.isArray(notes) ? notes.filter(Boolean) : [];
     const prev = alertsMap.get(sku);
     if (!prev) {
-      alertsMap.set(sku, { type, rec, notes: [...notes] });
-      return;
+      alertsMap.set(sku, { type, rec, notes: [...cleanNotes] });
+    } else {
+      const mergedNotes = Array.from(new Set([...prev.notes, ...cleanNotes]));
+      const bestType = (PRIORITY[type] || 0) > (PRIORITY[prev.type] || 0) ? type : prev.type;
+      alertsMap.set(sku, { type: bestType, rec, notes: mergedNotes });
     }
-    const mergedNotes = Array.from(new Set([...prev.notes, ...notes]));
-    const bestType = (PRIORITY[type] || 0) > (PRIORITY[prev.type] || 0) ? type : prev.type;
-    alertsMap.set(sku, { type: bestType, rec, notes: mergedNotes });
+
+    if (isInitialBaseline) return;
+
+    let alreadySent = sentNotesBySku.get(sku);
+    if (!alreadySent) {
+      alreadySent = new Set();
+      sentNotesBySku.set(sku, alreadySent);
+    }
+    const freshNotes = cleanNotes.filter((n) => !alreadySent.has(n));
+    if (freshNotes.length === 0) return;
+    for (const n of freshNotes) alreadySent.add(n);
+
+    const recSnap = {
+      ...rec,
+      images: Array.isArray(rec.images) ? [...rec.images] : [],
+      eanSources: Array.isArray(rec.eanSources) ? [...rec.eanSources] : [],
+      eanLinks: rec.eanLinks ? { ...rec.eanLinks } : {}
+    };
+
+    if (liveSentCount < MAX_INDIVIDUAL_ALERTS) {
+      liveSentCount++;
+      liveTgQueue.push({ type, rec: recSnap, notes: freshNotes });
+      kickTelegramDrain();
+    } else {
+      overflowAlerts.push({ type, rec: recSnap, notes: freshNotes });
+    }
   }
 
   // ---------- STAGE 1: Bulk External EAN Databases (Palletfly, Heo, KnihyDobrovsky, IBS) ----------
@@ -1606,7 +1668,9 @@ async function main() {
     console.log("[DRY-RUN] Summary:", JSON.stringify(summaryObj, null, 2));
   }
 
-  // ---------- STAGE 4: Send Clean Telegram Notifications ----------
+  // ---------- STAGE 4: Finish Real-Time Telegram Queue & Send End-of-Run Summary ----------
+  await drainTelegramQueue();
+
   if (!TG_BOT_TOKEN || !TG_CHAT_ID) {
     console.log("[TG] Skipping Telegram delivery (TG_BOT_TOKEN / TG_CHAT_ID not set).");
     return;
@@ -1627,30 +1691,14 @@ async function main() {
       "",
       `Словарь EAN-баз: <b>${eanDict.size}</b> шт. (Heo: ${eanStats.heo}, Palletfly: ${eanStats.pf}, Elbenwald: ${eanStats.ew}, KnihyDobrovsky: ${eanStats.kd}, IBS: ${eanStats.ibs})`,
       "",
-      "Чтобы не заваливать чат старыми карточками, при первом запуске они сохранены тихо. Начиная со следующего запуска по расписанию (05:00, 12:30, 22:00 KZT) бот будет присылать только новые сливы, новые фото и любые изменения."
+      "Чтобы не заваливать чат старыми карточками, при первом запуске они сохранены тихо. Начиная со следующего запуска по расписанию (05:07, 12:33, 22:07 KZT) бот будет присылать каждое изменение сразу же в реальном времени."
     ];
     if (abortedBy403) lines.push("\nВнимание: Funko временно вернул HTTP 403, часть диапазона пропущена.");
     await sendTelegramText(lines.join("\n"));
     return;
   }
 
-  // Normal scheduled run: sort alerts by priority (Photos -> Live -> Limited -> Updates -> EAN -> New Data), newest SKU first
-  const allAlerts = Array.from(alertsMap.values()).sort(
-    (a, b) => (PRIORITY[b.type] || 0) - (PRIORITY[a.type] || 0) || b.rec.sku - a.rec.sku
-  );
-
-  const directAlerts = allAlerts.slice(0, MAX_INDIVIDUAL_ALERTS);
-  const overflowAlerts = allAlerts.slice(MAX_INDIVIDUAL_ALERTS);
-
-  for (const ev of directAlerts) {
-    const { caption, imgUrl } = formatAlertCard(ev);
-    if (imgUrl) {
-      await sendTelegramPhotoCard(imgUrl, caption);
-    } else {
-      await sendTelegramText(caption, true);
-    }
-  }
-
+  // Individual cards were already delivered immediately during scanning; send overflow & bare-stub digests if any
   if (overflowAlerts.length > 0) {
     await sendTelegramText(formatOverflowDigest(overflowAlerts), true);
   }
@@ -1666,8 +1714,8 @@ async function main() {
     `Проверено SKU: <b>${scannedCount}</b> | Пауз 429: ${total429s}`,
     `5 EAN-баз: Heo ${eanStats.heo} | PF ${eanStats.pf} | EW ${eanStats.ew} | KD ${eanStats.kd} | IBS ${eanStats.ibs}`,
     "",
-    allAlerts.length > 0 || plainStubsFound.length > 0
-      ? `<b>Найдено нового:</b> важных карточек/обновлений — <b>${allAlerts.length}</b>, пустых заглушек (только серия) — <b>${plainStubsFound.length}</b>.`
+    alertsMap.size > 0 || plainStubsFound.length > 0
+      ? `<b>Найдено нового:</b> важных карточек/обновлений — <b>${alertsMap.size}</b> (отправлены сразу), пустых заглушек (только серия) — <b>${plainStubsFound.length}</b>.`
       : "Новых сливов и изменений за этот проход нет.",
     `Всего в базе: <b>${db404}</b> (с фото: ${withPhotos}, с данными: ${withExtra}, по EAN: ${eanDecodedCount}).`
   ];
@@ -1675,7 +1723,7 @@ async function main() {
   if (stoppedByDeadline) reportLines.push(`Внимание: достигнут лимит времени (${MAX_RUNTIME_MIN} мин), прогресс сохранён.`);
 
   await sendTelegramText(reportLines.join("\n"), true);
-  console.log(`[DONE] Run finished in ${durationMin}m. Alerts=${allAlerts.length}, PlainStubs=${plainStubsFound.length}`);
+  console.log(`[DONE] Run finished in ${durationMin}m. Alerts=${alertsMap.size} (liveSent=${liveSentCount}), PlainStubs=${plainStubsFound.length}`);
 }
 
 main().catch(async (err) => {
