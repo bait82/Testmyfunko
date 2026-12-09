@@ -1715,9 +1715,110 @@ async function main() {
   }
 
   let lastLogAt = Date.now();
+  let lastCheckpointAt = Date.now();
+  let signalStopRequested = false;
+
+  function buildCurrentHistoryEntries() {
+    if (isInitialBaseline) return [];
+    const nowIso = new Date().toISOString();
+    const entries = [];
+    for (const [sku, ev] of alertsMap.entries()) {
+      const r = ev.rec;
+      entries.push({
+        ts: nowIso,
+        sku,
+        type: ev.type,
+        title: r.name || r.eanName || r.series || `SKU ${sku}`,
+        name: r.name || "",
+        eanName: r.eanName || "",
+        boxNumber: r.boxNumber || r.eanBoxNumber || "",
+        price: r.priceFormatted && r.priceFormatted !== "—" ? r.priceFormatted : r.eanEurPrice || r.eanWholesaleUsd || "",
+        series: r.series || "",
+        license: r.license || "",
+        isLimited: Boolean(r.isLimited),
+        pieceCount: r.loyaltyExclusivePieceCount || null,
+        notes: ev.notes || [],
+        imgUrl: r.hasPhotos ? r.images[0] : r.eanImageUrl || "",
+        photoCount: r.photoCount || 0,
+        eanSources: r.eanSources || [],
+        eanEta: r.eanExactEta || "",
+        pdpLink: r.pdpLink || `${FUNKO_ORIGIN}/${sku}.html`
+      });
+    }
+    for (const r of plainStubsFound) {
+      entries.push({
+        ts: nowIso,
+        sku: r.sku,
+        type: "new_plain_stub",
+        title: r.series || `SKU ${r.sku}`,
+        series: r.series || "",
+        notes: ["Новая пустая 404-заглушка (только серия)"]
+      });
+    }
+    return entries;
+  }
+
+  function flushCheckpointToDisk(reason = "checkpoint") {
+    if (DRY_RUN) return;
+    let cDb404 = 0, cPhotos = 0, cExtra = 0, cPlain = 0, cLim = 0, cEan = 0;
+    for (const r of itemsMap.values()) {
+      if (!isDb404Kind(r.kind)) continue;
+      cDb404++;
+      if (r.kind === "404_leak_photo") cPhotos++;
+      else if (r.kind === "404_extra_data") cExtra++;
+      else if (r.kind === "404_plain") cPlain++;
+      if (r.isLimited) cLim++;
+      if (r.eanDecoded) cEan++;
+    }
+    const snapSummary = {
+      finishedAt: new Date().toISOString(),
+      finishedAtKzt: formatKztTime(),
+      durationMin: Math.max(1, Math.round((Date.now() - RUN_STARTED_AT) / 60000)),
+      partialReason: reason,
+      isInitialBaseline,
+      range: [RANGE_START, RANGE_END],
+      scannedFunkoSkus: scannedCount,
+      total429s,
+      abortedBy403,
+      stoppedByDeadline,
+      eanStats,
+      dbTotals: {
+        db404: cDb404,
+        withPhotos: cPhotos,
+        withExtra: cExtra,
+        plainOnly: cPlain,
+        limitedCount: cLim,
+        eanDecodedCount: cEan,
+        eanDictSize: eanDict.size
+      },
+      alertsSentCount: alertsMap.size,
+      newPlainStubsCount: plainStubsFound.length
+    };
+    saveState(itemsMap, eanDict, snapSummary);
+    if (!isInitialBaseline) {
+      saveHistoryEvents(prevHistoryEvents, buildCurrentHistoryEntries());
+    } else if (!fs.existsSync(HISTORY_FILE)) {
+      saveHistoryEvents([], []);
+    }
+  }
+
+  const onStopSignal = (sig) => {
+    if (signalStopRequested) return;
+    signalStopRequested = true;
+    console.log(`[SIGNAL] Received ${sig} — flushing database & history checkpoint to disk before exit...`);
+    try {
+      flushCheckpointToDisk(`signal_${sig}`);
+    } catch (e) {
+      console.error("[SIGNAL] Checkpoint flush failed:", e.message);
+    }
+    process.exit(0);
+  };
+  process.on("SIGINT", () => onStopSignal("SIGINT"));
+  process.on("SIGTERM", () => onStopSignal("SIGTERM"));
+
   const skuRetries = new Map();
   async function worker() {
-    while (!abortedBy403 && !stoppedByDeadline) {
+    while (!abortedBy403 && !stoppedByDeadline && !signalStopRequested) {
       if (Date.now() >= DEADLINE_MS) {
         stoppedByDeadline = true;
         break;
@@ -1813,6 +1914,10 @@ async function main() {
             `[PROGRESS] Scanned ${scannedCount} (left ${queue.length}) | ${rate} SKU/min | step=${currentStaggerSec.toFixed(2)}s | 429s=${total429s} | alerts=${alertsMap.size}`
           );
         }
+        if (!DRY_RUN && now - lastCheckpointAt >= 3 * 60 * 1000) {
+          lastCheckpointAt = now;
+          flushCheckpointToDisk("periodic_3m");
+        }
       } catch (e) {
         const tries = (skuRetries.get(sku) || 0) + 1;
         if (tries <= 3) {
@@ -1893,42 +1998,7 @@ async function main() {
   if (!DRY_RUN) {
     saveState(itemsMap, eanDict, summaryObj);
     if (!isInitialBaseline) {
-      const nowIso = new Date().toISOString();
-      const newHistEntries = [];
-      for (const [sku, ev] of alertsMap.entries()) {
-        const r = ev.rec;
-        newHistEntries.push({
-          ts: nowIso,
-          sku,
-          type: ev.type,
-          title: r.name || r.eanName || r.series || `SKU ${sku}`,
-          name: r.name || "",
-          eanName: r.eanName || "",
-          boxNumber: r.boxNumber || r.eanBoxNumber || "",
-          price: r.priceFormatted && r.priceFormatted !== "—" ? r.priceFormatted : r.eanEurPrice || r.eanWholesaleUsd || "",
-          series: r.series || "",
-          license: r.license || "",
-          isLimited: Boolean(r.isLimited),
-          pieceCount: r.loyaltyExclusivePieceCount || null,
-          notes: ev.notes || [],
-          imgUrl: r.hasPhotos ? r.images[0] : r.eanImageUrl || "",
-          photoCount: r.photoCount || 0,
-          eanSources: r.eanSources || [],
-          eanEta: r.eanExactEta || "",
-          pdpLink: r.pdpLink || `${FUNKO_ORIGIN}/${sku}.html`
-        });
-      }
-      for (const r of plainStubsFound) {
-        newHistEntries.push({
-          ts: nowIso,
-          sku: r.sku,
-          type: "new_plain_stub",
-          title: r.series || `SKU ${r.sku}`,
-          series: r.series || "",
-          notes: ["Новая пустая 404-заглушка (только серия)"]
-        });
-      }
-      saveHistoryEvents(prevHistoryEvents, newHistEntries);
+      saveHistoryEvents(prevHistoryEvents, buildCurrentHistoryEntries());
     } else if (!fs.existsSync(HISTORY_FILE)) {
       saveHistoryEvents([], []);
     }
