@@ -1282,6 +1282,20 @@ async function main() {
 
   const { itemsMap, eanDict, hasPriorBaseline } = loadState();
   const isInitialBaseline = !hasPriorBaseline;
+
+  // Immediate Start notification so you know on Telegram the exact moment the scan began
+  if (TG_BOT_TOKEN && TG_CHAT_ID) {
+    await sendTelegramText(
+      [
+        `<b>ЗАПУСК ПРОВЕРКИ FUNKO (${RANGE_START}–${RANGE_END})</b>`,
+        `Старт: ${escHtml(formatKztTime())}`,
+        `В базе сейчас: <b>${itemsMap.size}</b> SKU | Источники: Funko.com + ${SKIP_EAN ? "без EAN-баз" : "5 EAN-баз"}`,
+        "Новые сливы, фото и изменения будут приходить сразу по мере нахождения."
+      ].join("\n"),
+      true
+    );
+  }
+
   const alertsMap = new Map(); // sku -> highest-priority event (for run stats)
   const plainStubsFound = [];
 
@@ -1754,7 +1768,7 @@ async function main() {
 
   // Always send a clean end-of-run summary so you know the scheduled run finished
   const reportLines = [
-    `<b>ОТЧЁТ ПРОВЕРКИ FUNKO (${RANGE_START}–${RANGE_END})</b>`,
+    `<b>ПРОВЕРКА FUNKO ЗАВЕРШЕНА (${RANGE_START}–${RANGE_END})</b>`,
     `Завершено: ${escHtml(formatKztTime())} (${durationMin} мин)`,
     `Проверено SKU: <b>${scannedCount}</b> | Пауз 429: ${total429s}`,
     `5 EAN-баз: Heo ${eanStats.heo} | PF ${eanStats.pf} | EW ${eanStats.ew} | KD ${eanStats.kd} | IBS ${eanStats.ibs}`,
@@ -1776,8 +1790,11 @@ main().catch(async (err) => {
   try {
     if (TG_BOT_TOKEN && TG_CHAT_ID && !DRY_RUN) {
       await sendTelegramText(
-        `<b>СБОЙ АВТО-СКАНЕРА FUNKO</b>\nВремя: ${escHtml(formatKztTime())}\nОшибка: <code>${escHtml(err?.message || String(err))}</code>`
+        `<b>ОШИБКА АВТО-СКАНЕРА FUNKO</b>\nВремя: ${escHtml(formatKztTime())}\nОшибка: <code>${escHtml(err?.message || String(err))}</code>`
       );
+      try {
+        fs.writeFileSync("/tmp/funko_tg_err_sent", "1");
+      } catch (_) {}
     }
   } catch (_) {}
   process.exit(1);
