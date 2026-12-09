@@ -31,7 +31,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 345
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -49,9 +49,9 @@ jobs:
           RANGE_END: ${{ github.event.inputs.range_end || '103000' }}
           SKIP_EAN: ${{ github.event.inputs.skip_ean || 'false' }}
           TEST_TELEGRAM_ONLY: ${{ github.event.inputs.test_telegram_only || 'false' }}
-          WORKER_COUNT: "6"
-          BASE_STAGGER_SEC: "0.18"
-          MAX_RUNTIME_MIN: "120"
+          WORKER_COUNT: "2"
+          BASE_STAGGER_SEC: "1.65"
+          MAX_RUNTIME_MIN: "325"
         run: |
           for attempt in 1 2; do
             echo "=== Attempt $attempt ==="

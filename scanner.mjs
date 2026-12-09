@@ -1400,32 +1400,76 @@ async function main() {
   // ---------- STAGE 2: Funko.com Full Scan (RANGE_START..RANGE_END) ----------
   const sitemapSet = await fetchSitemapLiveSet();
 
-  const queue = [];
+  // Build full coverage queue [RANGE_START..RANGE_END] ordered by leak-hunting priority:
+  // Tier 1: Hot tracked 404s without Funko photos (404_extra_data, Limited, EAN-decoded) + B2B EAN SKUs
+  // Tier 2: Active release zone 96500..102500 (newest first -> catches brand-new waves quickly)
+  // Tier 3: Older archive 91000..96499 (newest first) + far-future headroom 102501..103000
+  const tier1Hot = [];
+  const tier2Fresh = [];
+  const tier3Archive = [];
+  const tier3Future = [];
   const inQueue = new Set();
-  for (let sku = RANGE_END; sku >= RANGE_START; sku--) {
+
+  const canScanSku = (sku) => {
+    if (sku < RANGE_START || sku > RANGE_END) return false;
+    if (inQueue.has(sku)) return false;
     const prev = itemsMap.get(sku);
     const wasTracked404 = Boolean(prev && isDb404Kind(prev.kind) && !prev.online);
-    if (sitemapSet.has(sku) && !wasTracked404) continue;
-    if (prev && prev.kind === "already_live") continue;
-    queue.push(sku);
-    inQueue.add(sku);
-  }
+    if (sitemapSet.has(sku) && !wasTracked404) return false;
+    if (prev && prev.kind === "already_live") return false;
+    return true;
+  };
 
-  // Prioritize any fresh B2B SKU from the 5 EAN databases within [RANGE_START..RANGE_END]
+  // Tier 1a: Any SKU present in the 5 B2B EAN databases within range (highest likelihood of imminent glams)
+  const b2bSkus = [];
   for (const upc of eanDict.keys()) {
     const sku = upcToFunkoSku(upc);
-    if (!sku || sku < RANGE_START || sku > RANGE_END) continue;
-    if (inQueue.has(sku) || sitemapSet.has(sku)) continue;
+    if (sku && canScanSku(sku)) {
+      b2bSkus.push(sku);
+      inQueue.add(sku);
+    }
+  }
+  b2bSkus.sort((a, b) => b - a);
+  tier1Hot.push(...b2bSkus);
+
+  // Tier 1b: Tracked 404 + Data / Limited / EAN-decoded items without Funko photos yet
+  const hotTracked = [];
+  for (let sku = RANGE_END; sku >= RANGE_START; sku--) {
+    if (!canScanSku(sku)) continue;
     const prev = itemsMap.get(sku);
-    if (prev && prev.kind === "already_live") continue;
-    queue.unshift(sku);
+    if (prev && isDb404Kind(prev.kind) && !prev.hasPhotos && (prev.kind === "404_extra_data" || prev.isLimited || prev.eanDecoded)) {
+      hotTracked.push(sku);
+      inQueue.add(sku);
+    }
+  }
+  tier1Hot.push(...hotTracked);
+
+  // Tier 2 & Tier 3: All remaining SKUs across the entire [RANGE_START..RANGE_END]
+  const freshLo = Math.max(RANGE_START, 96500);
+  const freshHi = Math.min(RANGE_END, 102500);
+  for (let sku = freshHi; sku >= freshLo; sku--) {
+    if (!canScanSku(sku)) continue;
+    tier2Fresh.push(sku);
+    inQueue.add(sku);
+  }
+  for (let sku = Math.min(RANGE_END, freshLo - 1); sku >= RANGE_START; sku--) {
+    if (!canScanSku(sku)) continue;
+    tier3Archive.push(sku);
+    inQueue.add(sku);
+  }
+  for (let sku = Math.max(RANGE_START, freshHi + 1); sku <= RANGE_END; sku++) {
+    if (!canScanSku(sku)) continue;
+    tier3Future.push(sku);
     inQueue.add(sku);
   }
 
-  console.log(`[STAGE 2] Funko queue built: ${queue.length} SKUs (sitemap skipped ${sitemapSet.size} live items)`);
+  const queue = [...tier1Hot, ...tier2Fresh, ...tier3Archive, ...tier3Future];
+  console.log(
+    `[STAGE 2] Prioritized Funko queue: ${queue.length} SKUs (Tier1 hot=${tier1Hot.length}, Tier2 96500-102500=${tier2Fresh.length}, Tier3 archive=${tier3Archive.length}, future=${tier3Future.length}; sitemap skipped ${sitemapSet.size})`
+  );
 
-  let currentStaggerSec = Math.max(BASE_STAGGER_SEC, Math.min(0.28, +(BASE_STAGGER_SEC + 0.08).toFixed(2)));
-  let warmedUp = currentStaggerSec <= BASE_STAGGER_SEC;
+  let currentStaggerSec = BASE_STAGGER_SEC;
+  let warmedUp = true;
   let nextLaunchSlot = Date.now();
   let cooldownPromise = null;
   let consecutiveCooldowns = 0;
@@ -1462,7 +1506,8 @@ async function main() {
     } else {
       total429s++;
       warmedUp = true;
-      currentStaggerSec = Math.min(1.5, +(currentStaggerSec * 1.35 + 0.05).toFixed(2));
+      // Gently step up to ride cleanly below Funko's ~33-35 SKU/min datacenter ceiling without repeated 429 pauses
+      currentStaggerSec = Math.min(2.25, +(currentStaggerSec * 1.12 + 0.08).toFixed(2));
     }
 
     const parsedRetry = parseInt(retryAfterStr, 10);
@@ -1538,8 +1583,8 @@ async function main() {
           warmedUp = true;
           currentStaggerSec = BASE_STAGGER_SEC;
           cleanStreak = 0;
-        } else if (warmedUp && currentStaggerSec > BASE_STAGGER_SEC && cleanStreak >= 50) {
-          currentStaggerSec = Math.max(BASE_STAGGER_SEC, +(currentStaggerSec * 0.85).toFixed(2));
+        } else if (warmedUp && currentStaggerSec > BASE_STAGGER_SEC && cleanStreak >= 80) {
+          currentStaggerSec = Math.max(BASE_STAGGER_SEC, +(currentStaggerSec * 0.94).toFixed(2));
           cleanStreak = 0;
         }
 
