@@ -1,17 +1,33 @@
 {
-  "finishedAt": "2026-12-08T22:04:26.651Z",
-  "importedFromHtml": "funko_404_leaks_1796767257041.html",
+  "finishedAt": "2026-12-09T09:33:56.429Z",
+  "finishedAtKzt": "09.12.2026 14:33 KZT",
+  "durationMin": 16,
+  "partialReason": "periodic_3m",
+  "isInitialBaseline": false,
+  "range": [
+    91000,
+    103000
+  ],
+  "scannedFunkoSkus": 546,
+  "total429s": 0,
+  "abortedBy403": false,
+  "stoppedByDeadline": false,
+  "eanStats": {
+    "pf": 599,
+    "heo": 0,
+    "ew": 0,
+    "kd": 0,
+    "ibs": 55
+  },
   "dbTotals": {
     "db404": 8230,
     "withPhotos": 105,
-    "withExtra": 2017,
+    "withExtra": 2016,
     "plainOnly": 6108,
-    "limitedCount": 0,
+    "limitedCount": 5,
     "eanDecodedCount": 445,
-    "eanDictSize": 0
+    "eanDictSize": 652
   },
-  "skuRange": [
-    81056,
-    101963
-  ]
+  "alertsSentCount": 4,
+  "newPlainStubsCount": 0
 }
