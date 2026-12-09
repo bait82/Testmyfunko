@@ -33,10 +33,13 @@ const DRY_RUN = String(process.env.DRY_RUN || "").toLowerCase() === "true";
 
 const TG_BOT_TOKEN = (process.env.TG_BOT_TOKEN || "").trim();
 const TG_CHAT_ID = (process.env.TG_CHAT_ID || "").trim();
+const SUBSCRIBERS_API_URL = (process.env.SUBSCRIBERS_API_URL || "").trim();
+const WORKER_API_SECRET = (process.env.WORKER_API_SECRET || "").trim();
 
 const DATA_DIR = path.resolve(process.env.DATA_DIR || "data");
 const STATE_FILE_GZ = path.join(DATA_DIR, "state.json.gz");
 const SUMMARY_FILE = path.join(DATA_DIR, "latest-summary.json");
+const HISTORY_FILE = path.join(DATA_DIR, "history.json");
 const EXTENSION_IMPORT_FILE = path.join(DATA_DIR, "import-from-extension.json");
 
 const RUN_STARTED_AT = Date.now();
@@ -1002,10 +1005,111 @@ function parseSkuResponse(sku, httpStatus, data, inSitemap, prevRec, eanDict) {
   return { rec, diffs, isNew404: isBrandNew404 };
 }
 
-// ===================== TELEGRAM NOTIFIER =====================
+// ===================== HISTORY LOG (for /day, /week, /month, /period commands) =====================
+function loadHistoryEvents() {
+  if (!fs.existsSync(HISTORY_FILE)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(HISTORY_FILE, "utf8"));
+    return Array.isArray(parsed?.events) ? parsed.events : [];
+  } catch (e) {
+    console.warn("[HISTORY] Could not read history.json:", e.message);
+    return [];
+  }
+}
+
+function saveHistoryEvents(prevEvents, newEvents) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const cutoffMs = Date.now() - 95 * 24 * 3600 * 1000;
+  const combined = [...newEvents, ...prevEvents].filter((ev) => {
+    const t = Date.parse(ev?.ts || "");
+    return !Number.isNaN(t) && t >= cutoffMs;
+  });
+  const trimmed = combined.slice(0, 8000);
+  fs.writeFileSync(
+    HISTORY_FILE,
+    JSON.stringify({
+      updatedAt: new Date().toISOString(),
+      totalEvents: trimmed.length,
+      events: trimmed
+    })
+  );
+  const kb = (fs.statSync(HISTORY_FILE).size / 1024).toFixed(1);
+  console.log(`[HISTORY] Saved ${trimmed.length} events (+${newEvents.length} new, ${kb} KB)`);
+}
+
+// ===================== TELEGRAM MULTI-SUBSCRIBER NOTIFIER =====================
+const STATIC_CHAT_IDS = TG_CHAT_ID
+  ? TG_CHAT_ID.split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+  : [];
+const ADMIN_CHAT_ID = STATIC_CHAT_IDS[0] || "";
+const activeRecipients = new Set(STATIC_CHAT_IDS);
+let lastRecipientsSyncAt = 0;
+
+async function refreshRecipients(force = false) {
+  if (!SUBSCRIBERS_API_URL || !WORKER_API_SECRET) return Array.from(activeRecipients);
+  if (!force && Date.now() - lastRecipientsSyncAt < 15 * 60 * 1000) {
+    return Array.from(activeRecipients);
+  }
+  lastRecipientsSyncAt = Date.now();
+  try {
+    const r = await fetchWithTimeout(
+      SUBSCRIBERS_API_URL,
+      {
+        headers: {
+          Authorization: `Bearer ${WORKER_API_SECRET}`,
+          Accept: "application/json"
+        }
+      },
+      12000
+    );
+    if (r.ok) {
+      const j = await r.json();
+      if (Array.isArray(j?.subscribers)) {
+        activeRecipients.clear();
+        for (const id of STATIC_CHAT_IDS) activeRecipients.add(String(id));
+        for (const id of j.subscribers) {
+          if (id !== undefined && id !== null && String(id).trim()) {
+            activeRecipients.add(String(id).trim());
+          }
+        }
+        console.log(`[TG] Active recipients synced: ${activeRecipients.size} chat(s)`);
+      }
+    } else {
+      console.warn(`[TG] Subscribers API returned HTTP ${r.status}`);
+    }
+  } catch (e) {
+    console.warn(`[TG] Could not fetch subscribers from Worker: ${e.message}`);
+  }
+  return Array.from(activeRecipients);
+}
+
+async function markBlockedRecipient(chatId) {
+  const cid = String(chatId);
+  if (cid === ADMIN_CHAT_ID) return;
+  activeRecipients.delete(cid);
+  if (!SUBSCRIBERS_API_URL || !WORKER_API_SECRET) return;
+  try {
+    const unsubUrl = SUBSCRIBERS_API_URL.replace(/\/subscribers\/?$/, "/unsubscribe");
+    await fetchWithTimeout(
+      unsubUrl,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${WORKER_API_SECRET}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ chatId: cid })
+      },
+      8000
+    );
+  } catch (_) {}
+}
+
 async function tgApiJson(method, bodyObj) {
   if (DRY_RUN) return { ok: true, dryRun: true };
-  if (!TG_BOT_TOKEN || !TG_CHAT_ID) return { ok: false, error: "No TG credentials" };
+  if (!TG_BOT_TOKEN || !bodyObj?.chat_id) return { ok: false, error: "No TG credentials" };
 
   for (let attempt = 1; attempt <= 3; attempt++) {
     const r = await fetchWithTimeout(
@@ -1019,12 +1123,17 @@ async function tgApiJson(method, bodyObj) {
     );
     const j = await r.json().catch(() => ({ ok: false }));
     if (j.ok) return j;
+    if (r.status === 403 || (r.status === 400 && /chat not found/i.test(j.description || ""))) {
+      console.warn(`[TG] Chat ${bodyObj.chat_id} blocked/unreachable — skipping.`);
+      await markBlockedRecipient(bodyObj.chat_id);
+      return j;
+    }
     if (r.status === 429 && j.parameters?.retry_after) {
       await sleep((j.parameters.retry_after + 1) * 1000);
       continue;
     }
     if (attempt === 3) {
-      console.error(`[TG] ${method} failed:`, j.description || r.status);
+      console.error(`[TG] ${method} failed for ${bodyObj.chat_id}:`, j.description || r.status);
       return j;
     }
     await sleep(1500 * attempt);
@@ -1032,8 +1141,7 @@ async function tgApiJson(method, bodyObj) {
   return { ok: false };
 }
 
-async function sendTelegramText(htmlText, disablePreview = true) {
-  // Split automatically if > 4000 chars
+async function sendTelegramText(htmlText, disablePreview = true, opts = {}) {
   const chunks = [];
   if (htmlText.length <= 4000) {
     chunks.push(htmlText);
@@ -1050,28 +1158,48 @@ async function sendTelegramText(htmlText, disablePreview = true) {
     if (buf) chunks.push(buf);
   }
 
+  const targets = opts.adminOnly
+    ? ADMIN_CHAT_ID
+      ? [ADMIN_CHAT_ID]
+      : []
+    : await refreshRecipients(false);
+
+  if (DRY_RUN) {
+    for (const chunk of chunks) {
+      console.log(
+        `\n--- [DRY-RUN TELEGRAM TEXT -> ${targets.length || 1} chat(s)] ---\n` + chunk + "\n-------------------------------"
+      );
+    }
+    return;
+  }
+
   for (const chunk of chunks) {
-    if (DRY_RUN) {
-      console.log("\n--- [DRY-RUN TELEGRAM TEXT] ---\n" + chunk + "\n-------------------------------");
-    } else {
+    for (const chatId of targets) {
       await tgApiJson("sendMessage", {
-        chat_id: TG_CHAT_ID,
+        chat_id: chatId,
         text: chunk,
         parse_mode: "HTML",
         disable_web_page_preview: disablePreview
       });
-      await sleep(1100);
+      await sleep(targets.length > 1 ? 120 : 1050);
     }
+    if (targets.length > 1) await sleep(950);
   }
 }
 
 async function sendTelegramPhotoCard(imgUrl, captionHtml) {
+  const targets = await refreshRecipients(false);
   if (DRY_RUN) {
-    console.log(`\n--- [DRY-RUN TELEGRAM PHOTO: ${imgUrl}] ---\n${captionHtml}\n-------------------------------`);
+    console.log(
+      `\n--- [DRY-RUN TELEGRAM PHOTO -> ${targets.length || 1} chat(s): ${imgUrl}] ---\n${captionHtml}\n-------------------------------`
+    );
     return true;
   }
-  if (!TG_BOT_TOKEN || !TG_CHAT_ID) return false;
+  if (!TG_BOT_TOKEN || targets.length === 0) return false;
 
+  // Download photo ONCE, upload multipart to first subscriber, reuse Telegram file_id for all remaining subscribers!
+  let imgBlob = null;
+  let imgExt = "jpg";
   if (imgUrl) {
     try {
       const fetchImgUrl = imgUrl.includes("funko.com/dw/image") ? `${imgUrl}?sw=900&sh=900` : imgUrl;
@@ -1079,16 +1207,38 @@ async function sendTelegramPhotoCard(imgUrl, captionHtml) {
       if (imgRes.ok) {
         const arrBuf = await imgRes.arrayBuffer();
         const ct = imgRes.headers.get("content-type") || "image/jpeg";
-        const ext = ct.includes("png") ? "png" : "jpg";
-        const blob = new Blob([arrBuf], { type: ct });
+        imgExt = ct.includes("png") ? "png" : "jpg";
+        imgBlob = new Blob([arrBuf], { type: ct });
+      }
+    } catch (_) {}
+  }
 
-        for (let attempt = 1; attempt <= 2; attempt++) {
-          const fd = new FormData();
-          fd.append("chat_id", TG_CHAT_ID);
-          fd.append("photo", blob, `funko.${ext}`);
-          fd.append("caption", captionHtml.slice(0, 1020));
-          fd.append("parse_mode", "HTML");
+  if (imgBlob) {
+    let cachedFileId = "";
+    let anySent = false;
+    const shortCap = captionHtml.slice(0, 1020);
 
+    for (const chatId of targets) {
+      if (cachedFileId) {
+        const res = await tgApiJson("sendPhoto", {
+          chat_id: chatId,
+          photo: cachedFileId,
+          caption: shortCap,
+          parse_mode: "HTML"
+        });
+        if (res?.ok) anySent = true;
+        await sleep(120);
+        continue;
+      }
+
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const fd = new FormData();
+        fd.append("chat_id", chatId);
+        fd.append("photo", imgBlob, `funko.${imgExt}`);
+        fd.append("caption", shortCap);
+        fd.append("parse_mode", "HTML");
+
+        try {
           const tgRes = await fetchWithTimeout(
             `https://api.telegram.org/bot${TG_BOT_TOKEN}/sendPhoto`,
             { method: "POST", body: fd },
@@ -1096,17 +1246,33 @@ async function sendTelegramPhotoCard(imgUrl, captionHtml) {
           );
           const tgJson = await tgRes.json().catch(() => ({ ok: false }));
           if (tgJson.ok) {
-            await sleep(1150);
-            return true;
+            anySent = true;
+            const sizes = tgJson.result?.photo;
+            if (Array.isArray(sizes) && sizes.length > 0) {
+              cachedFileId = sizes[sizes.length - 1].file_id || "";
+            }
+            break;
+          }
+          if (tgRes.status === 403 || (tgRes.status === 400 && /chat not found/i.test(tgJson.description || ""))) {
+            await markBlockedRecipient(chatId);
+            break;
           }
           if (tgRes.status === 429 && tgJson.parameters?.retry_after) {
             await sleep((tgJson.parameters.retry_after + 1) * 1000);
             continue;
           }
           break;
+        } catch (_) {
+          break;
         }
       }
-    } catch (_) {}
+      await sleep(targets.length > 1 ? 150 : 1100);
+    }
+
+    if (anySent) {
+      if (targets.length > 1) await sleep(900);
+      return true;
+    }
   }
 
   // Clean fallback to text message with direct photo link
@@ -1281,10 +1447,13 @@ async function main() {
   }
 
   const { itemsMap, eanDict, hasPriorBaseline } = loadState();
+  const prevHistoryEvents = loadHistoryEvents();
   const isInitialBaseline = !hasPriorBaseline;
 
-  // Immediate Start notification so you know on Telegram the exact moment the scan began
-  if (TG_BOT_TOKEN && TG_CHAT_ID) {
+  await refreshRecipients(true);
+
+  // Immediate Start notification to all active subscribers
+  if (TG_BOT_TOKEN && activeRecipients.size > 0) {
     await sendTelegramText(
       [
         `<b>ЗАПУСК ПРОВЕРКИ FUNKO (${RANGE_START}–${RANGE_END})</b>`,
@@ -1723,6 +1892,46 @@ async function main() {
 
   if (!DRY_RUN) {
     saveState(itemsMap, eanDict, summaryObj);
+    if (!isInitialBaseline) {
+      const nowIso = new Date().toISOString();
+      const newHistEntries = [];
+      for (const [sku, ev] of alertsMap.entries()) {
+        const r = ev.rec;
+        newHistEntries.push({
+          ts: nowIso,
+          sku,
+          type: ev.type,
+          title: r.name || r.eanName || r.series || `SKU ${sku}`,
+          name: r.name || "",
+          eanName: r.eanName || "",
+          boxNumber: r.boxNumber || r.eanBoxNumber || "",
+          price: r.priceFormatted && r.priceFormatted !== "—" ? r.priceFormatted : r.eanEurPrice || r.eanWholesaleUsd || "",
+          series: r.series || "",
+          license: r.license || "",
+          isLimited: Boolean(r.isLimited),
+          pieceCount: r.loyaltyExclusivePieceCount || null,
+          notes: ev.notes || [],
+          imgUrl: r.hasPhotos ? r.images[0] : r.eanImageUrl || "",
+          photoCount: r.photoCount || 0,
+          eanSources: r.eanSources || [],
+          eanEta: r.eanExactEta || "",
+          pdpLink: r.pdpLink || `${FUNKO_ORIGIN}/${sku}.html`
+        });
+      }
+      for (const r of plainStubsFound) {
+        newHistEntries.push({
+          ts: nowIso,
+          sku: r.sku,
+          type: "new_plain_stub",
+          title: r.series || `SKU ${r.sku}`,
+          series: r.series || "",
+          notes: ["Новая пустая 404-заглушка (только серия)"]
+        });
+      }
+      saveHistoryEvents(prevHistoryEvents, newHistEntries);
+    } else if (!fs.existsSync(HISTORY_FILE)) {
+      saveHistoryEvents([], []);
+    }
   } else {
     console.log("[DRY-RUN] Summary:", JSON.stringify(summaryObj, null, 2));
   }
@@ -1730,8 +1939,8 @@ async function main() {
   // ---------- STAGE 4: Finish Real-Time Telegram Queue & Send End-of-Run Summary ----------
   await drainTelegramQueue();
 
-  if (!TG_BOT_TOKEN || !TG_CHAT_ID) {
-    console.log("[TG] Skipping Telegram delivery (TG_BOT_TOKEN / TG_CHAT_ID not set).");
+  if (!TG_BOT_TOKEN || activeRecipients.size === 0) {
+    console.log("[TG] Skipping Telegram delivery (TG_BOT_TOKEN / recipients not set).");
     return;
   }
 
@@ -1788,9 +1997,11 @@ async function main() {
 main().catch(async (err) => {
   console.error("[FATAL]", err);
   try {
-    if (TG_BOT_TOKEN && TG_CHAT_ID && !DRY_RUN) {
+    if (TG_BOT_TOKEN && ADMIN_CHAT_ID && !DRY_RUN) {
       await sendTelegramText(
-        `<b>ОШИБКА АВТО-СКАНЕРА FUNKO</b>\nВремя: ${escHtml(formatKztTime())}\nОшибка: <code>${escHtml(err?.message || String(err))}</code>`
+        `<b>ОШИБКА АВТО-СКАНЕРА FUNKO</b>\nВремя: ${escHtml(formatKztTime())}\nОшибка: <code>${escHtml(err?.message || String(err))}</code>`,
+        true,
+        { adminOnly: true }
       );
       try {
         fs.writeFileSync("/tmp/funko_tg_err_sent", "1");
