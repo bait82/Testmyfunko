@@ -16,6 +16,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
+import dns from "node:dns";
+import net from "node:net";
+
+// Fix classic Node 22 + GitHub Actions Azure IPv6 blackhole on api.telegram.org (AggregateError ETIMEDOUT)
+dns.setDefaultResultOrder("ipv4first");
+if (typeof net.setDefaultAutoSelectFamily === "function") {
+  net.setDefaultAutoSelectFamily(false);
+}
 
 // ===================== CONFIGURATION =====================
 const FUNKO_ORIGIN = "https://funko.com";
@@ -1112,29 +1120,36 @@ async function tgApiJson(method, bodyObj) {
   if (!TG_BOT_TOKEN || !bodyObj?.chat_id) return { ok: false, error: "No TG credentials" };
 
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const r = await fetchWithTimeout(
-      `https://api.telegram.org/bot${TG_BOT_TOKEN}/${method}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(bodyObj)
-      },
-      20000
-    );
-    const j = await r.json().catch(() => ({ ok: false }));
-    if (j.ok) return j;
-    if (r.status === 403 || (r.status === 400 && /chat not found/i.test(j.description || ""))) {
-      console.warn(`[TG] Chat ${bodyObj.chat_id} blocked/unreachable — skipping.`);
-      await markBlockedRecipient(bodyObj.chat_id);
-      return j;
-    }
-    if (r.status === 429 && j.parameters?.retry_after) {
-      await sleep((j.parameters.retry_after + 1) * 1000);
-      continue;
-    }
-    if (attempt === 3) {
-      console.error(`[TG] ${method} failed for ${bodyObj.chat_id}:`, j.description || r.status);
-      return j;
+    try {
+      const r = await fetchWithTimeout(
+        `https://api.telegram.org/bot${TG_BOT_TOKEN}/${method}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(bodyObj)
+        },
+        20000
+      );
+      const j = await r.json().catch(() => ({ ok: false }));
+      if (j.ok) return j;
+      if (r.status === 403 || (r.status === 400 && /chat not found/i.test(j.description || ""))) {
+        console.warn(`[TG] Chat ${bodyObj.chat_id} blocked/unreachable — skipping.`);
+        await markBlockedRecipient(bodyObj.chat_id);
+        return j;
+      }
+      if (r.status === 429 && j.parameters?.retry_after) {
+        await sleep((j.parameters.retry_after + 1) * 1000);
+        continue;
+      }
+      if (attempt === 3) {
+        console.error(`[TG] ${method} failed for ${bodyObj.chat_id}:`, j.description || r.status);
+        return j;
+      }
+    } catch (err) {
+      if (attempt === 3) {
+        console.error(`[TG] ${method} network error for ${bodyObj.chat_id}:`, err?.cause?.code || err?.message || err);
+        return { ok: false, error: String(err?.message || err) };
+      }
     }
     await sleep(1500 * attempt);
   }

@@ -43,6 +43,7 @@ jobs:
 
       - name: Run Funko 404 & 5 EAN Scanner (with auto-retry)
         env:
+          NODE_OPTIONS: "--dns-result-order=ipv4first"
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           SUBSCRIBERS_API_URL: ${{ secrets.SUBSCRIBERS_API_URL }}
