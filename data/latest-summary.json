@@ -1,32 +1,32 @@
 {
-  "finishedAt": "2026-12-12T12:15:32.937Z",
-  "finishedAtKzt": "12.12.2026 17:15 KZT",
+  "finishedAt": "2026-12-12T21:15:43.288Z",
+  "finishedAtKzt": "13.12.2026 02:15 KZT",
   "durationMin": 255,
   "isInitialBaseline": false,
   "range": [
     91000,
     103000
   ],
-  "scannedFunkoSkus": 9202,
+  "scannedFunkoSkus": 9205,
   "total429s": 0,
   "abortedBy403": false,
   "stoppedByDeadline": false,
   "eanStats": {
     "pf": 599,
-    "heo": 1457,
+    "heo": 1460,
     "ew": 9,
-    "kd": 0,
+    "kd": 3,
     "ibs": 57
   },
   "dbTotals": {
-    "db404": 8253,
+    "db404": 8252,
     "withPhotos": 96,
     "withExtra": 2016,
     "plainOnly": 6135,
     "limitedCount": 96,
     "eanDecodedCount": 432,
-    "eanDictSize": 1547
+    "eanDictSize": 1549
   },
-  "alertsSentCount": 50,
+  "alertsSentCount": 0,
   "newPlainStubsCount": 0
 }
