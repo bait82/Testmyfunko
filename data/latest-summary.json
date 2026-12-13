@@ -1,13 +1,13 @@
 {
-  "finishedAt": "2026-12-12T21:15:43.288Z",
-  "finishedAtKzt": "13.12.2026 02:15 KZT",
+  "finishedAt": "2026-12-13T04:15:20.804Z",
+  "finishedAtKzt": "13.12.2026 09:15 KZT",
   "durationMin": 255,
   "isInitialBaseline": false,
   "range": [
     91000,
     103000
   ],
-  "scannedFunkoSkus": 9205,
+  "scannedFunkoSkus": 9201,
   "total429s": 0,
   "abortedBy403": false,
   "stoppedByDeadline": false,
@@ -15,7 +15,7 @@
     "pf": 599,
     "heo": 1460,
     "ew": 9,
-    "kd": 3,
+    "kd": 0,
     "ibs": 57
   },
   "dbTotals": {
