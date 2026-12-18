@@ -1,7 +1,7 @@
 name: Funko 404 Auto-Scanner
 
 on:
-  # Расписание управляется точным внешним таймером cron-job.org (05:00, 13:00, 22:00 KZT) через workflow_dispatch
+  # Расписание управляется внешним таймером cron-job.org через workflow_dispatch
   workflow_dispatch:
     inputs:
       test_telegram_only:
@@ -13,9 +13,9 @@ on:
         required: false
         default: "91000"
       range_end:
-        description: "До SKU (по умолчанию 103000)"
+        description: "До SKU (по умолчанию 105000)"
         required: false
-        default: "103000"
+        default: "105000"
       skip_ean:
         description: "Пропустить 5 EAN-баз (true / false)"
         required: false
@@ -29,9 +29,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  scan:
+  prepare:
+    name: "Подготовка плана и 5 баз EAN"
     runs-on: ubuntu-latest
-    timeout-minutes: 345
+    timeout-minutes: 25
+    outputs:
+      run_shards: ${{ steps.prep.outputs.run_shards }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -41,35 +44,178 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Run Funko 404 & 5 EAN Scanner (with auto-retry)
+      - name: Build disjoint 11-thread plan & poll bulk EAN DBs
+        id: prep
         env:
           NODE_OPTIONS: "--dns-result-order=ipv4first"
+          RUN_MODE: "prepare"
+          TOTAL_RANGE_SHARDS: "10"
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           SUBSCRIBERS_API_URL: ${{ secrets.SUBSCRIBERS_API_URL }}
           WORKER_API_SECRET: ${{ secrets.WORKER_API_SECRET }}
           RANGE_START: ${{ github.event.inputs.range_start || '91000' }}
-          RANGE_END: ${{ github.event.inputs.range_end || '103000' }}
+          RANGE_END: ${{ github.event.inputs.range_end || '105000' }}
           SKIP_EAN: ${{ github.event.inputs.skip_ean || 'false' }}
           TEST_TELEGRAM_ONLY: ${{ github.event.inputs.test_telegram_only || 'false' }}
-          WORKER_COUNT: "2"
-          BASE_STAGGER_SEC: "1.65"
-          MAX_RUNTIME_MIN: "325"
         run: |
+          if [ "$TEST_TELEGRAM_ONLY" = "true" ]; then
+            node scanner.mjs
+            echo "run_shards=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           for attempt in 1 2; do
-            echo "=== Attempt $attempt ==="
+            echo "=== Prepare Attempt $attempt ==="
             if node scanner.mjs; then
+              echo "run_shards=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             if [ "$attempt" -lt 2 ]; then
-              echo "Scanner exited with error, retrying in 20 seconds..."
-              sleep 20
+              echo "Prepare failed, retrying in 15 seconds..."
+              sleep 15
             fi
           done
           exit 1
 
-      - name: Save updated database back to repo
-        if: ${{ always() && github.event.inputs.test_telegram_only != 'true' }}
+      - name: Upload prepared bundle for 11 parallel shards
+        if: ${{ steps.prep.outputs.run_shards == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: scanner-bundle
+          path: .scanner-bundle/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Notify Telegram on prepare failure
+        if: ${{ failure() }}
+        env:
+          NODE_OPTIONS: "--dns-result-order=ipv4first"
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -f /tmp/funko_tg_err_sent ] || [ -z "$TG_BOT_TOKEN" ] || [ -z "$TG_CHAT_ID" ]; then
+            exit 0
+          fi
+          node -e '
+            const msg = "<b>ОШИБКА ПОДГОТОВКИ НА GITHUB ACTIONS</b>\nЭтап подготовки 11 потоков завершился с ошибкой.\nЛог запуска: " + process.env.RUN_URL;
+            fetch("https://api.telegram.org/bot" + process.env.TG_BOT_TOKEN + "/sendMessage", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ chat_id: process.env.TG_CHAT_ID, text: msg, parse_mode: "HTML", disable_web_page_preview: true })
+            }).catch(() => {});
+          '
+
+  scan-shards:
+    name: "Поток ${{ matrix.shard }} / 11"
+    needs: prepare
+    if: ${{ needs.prepare.outputs.run_shards == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download prepared bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: scanner-bundle
+          path: .scanner-bundle/
+
+      - name: Run isolated Funko shard ${{ matrix.shard }}
+        env:
+          NODE_OPTIONS: "--dns-result-order=ipv4first"
+          RUN_MODE: "shard"
+          SHARD_ID: "${{ matrix.shard }}"
+          TOTAL_RANGE_SHARDS: "10"
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          SUBSCRIBERS_API_URL: ${{ secrets.SUBSCRIBERS_API_URL }}
+          WORKER_API_SECRET: ${{ secrets.WORKER_API_SECRET }}
+          RANGE_START: ${{ github.event.inputs.range_start || '91000' }}
+          RANGE_END: ${{ github.event.inputs.range_end || '105000' }}
+          SKIP_EAN: ${{ github.event.inputs.skip_ean || 'false' }}
+          WORKER_COUNT: "2"
+          BASE_STAGGER_SEC: "1.65"
+          MAX_RUNTIME_MIN: "105"
+        run: |
+          for attempt in 1 2; do
+            echo "=== Shard $SHARD_ID Attempt $attempt ==="
+            if node scanner.mjs; then
+              exit 0
+            fi
+            if [ -f ".scanner-shards/shard-${SHARD_ID}.json.gz" ]; then
+              echo "Partial shard checkpoint saved — preserving progress for merge."
+              exit 1
+            fi
+            if [ "$attempt" -lt 2 ]; then
+              echo "Shard $SHARD_ID failed before checkpoint, retrying in 15 seconds..."
+              sleep 15
+            fi
+          done
+          exit 1
+
+      - name: Upload shard ${{ matrix.shard }} result
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-result-${{ matrix.shard }}
+          path: .scanner-shards/shard-${{ matrix.shard }}.json.gz
+          if-no-files-found: warn
+          retention-days: 1
+
+  merge:
+    name: "Сборка базы из 11 потоков и итоговый отчёт"
+    needs: [prepare, scan-shards]
+    if: ${{ always() && needs.prepare.result == 'success' && needs.prepare.outputs.run_shards == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout latest repository state
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download prepared bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: scanner-bundle
+          path: .scanner-bundle/
+
+      - name: Download all 11 shard results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: shard-result-*
+          path: .scanner-shards/
+          merge-multiple: true
+
+      - name: Merge 11 shards into database & send final report
+        env:
+          NODE_OPTIONS: "--dns-result-order=ipv4first"
+          RUN_MODE: "merge"
+          TOTAL_RANGE_SHARDS: "10"
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          SUBSCRIBERS_API_URL: ${{ secrets.SUBSCRIBERS_API_URL }}
+          WORKER_API_SECRET: ${{ secrets.WORKER_API_SECRET }}
+          RANGE_START: ${{ github.event.inputs.range_start || '91000' }}
+          RANGE_END: ${{ github.event.inputs.range_end || '105000' }}
+        run: node scanner.mjs
+
+      - name: Commit and push merged database back to repo
+        if: ${{ always() }}
         run: |
           if [ ! -f data/state.json.gz ]; then
             echo "No database file to commit."
@@ -83,26 +229,29 @@ jobs:
             echo "Database unchanged."
             exit 0
           fi
-          git commit -m "chore: update Funko 404 database [skip ci]"
-          git pull --rebase --autostash origin "${GITHUB_REF_NAME:-main}" || true
-          git push
+          git commit -m "chore: update Funko 404 database (11-thread scan) [skip ci]"
+          for push_try in 1 2 3; do
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME:-main}" || true
+            if git push origin "HEAD:${GITHUB_REF_NAME:-main}"; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
 
-      - name: Notify Telegram on workflow failure
+      - name: Notify Telegram on merge failure
         if: ${{ failure() }}
         env:
+          NODE_OPTIONS: "--dns-result-order=ipv4first"
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          if [ -f /tmp/funko_tg_err_sent ]; then
-            echo "Error alert was already sent by scanner.mjs"
-            exit 0
-          fi
-          if [ -z "$TG_BOT_TOKEN" ] || [ -z "$TG_CHAT_ID" ]; then
+          if [ -f /tmp/funko_tg_err_sent ] || [ -z "$TG_BOT_TOKEN" ] || [ -z "$TG_CHAT_ID" ]; then
             exit 0
           fi
           node -e '
-            const msg = "<b>ОШИБКА ЗАПУСКА НА GITHUB ACTIONS</b>\nПроверка Funko завершилась с ошибкой (сбой шага или таймаут).\nЛог запуска: " + process.env.RUN_URL;
+            const msg = "<b>ОШИБКА СОХРАНЕНИЯ ИТОГОВ НА GITHUB ACTIONS</b>\nЭтап сборки результатов 11 потоков завершился с ошибкой.\nЛог запуска: " + process.env.RUN_URL;
             fetch("https://api.telegram.org/bot" + process.env.TG_BOT_TOKEN + "/sendMessage", {
               method: "POST",
               headers: { "Content-Type": "application/json" },

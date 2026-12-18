@@ -1,25 +1,27 @@
 #!/usr/bin/env node
 /**
- * Funko 404 Leak & Stock Autonomous Scanner (GitHub Actions / Node.js 20+)
- * Zero external dependencies — uses native fetch, FormData, Blob, zlib, fs.
+ * Funko 404 Leak & Stock Autonomous Parallel Scanner (v2.0 — 10 Equal Shards + Shard 11 Imminent Photos + 5 EAN DBs)
+ * Zero external dependencies — Node.js 20/22 built-ins only.
  *
- * Sources:
- *  - Funko.com SFCC Product-Variation + csitemap_product.xml (range 91000..103000)
- *  - 5 verified server-accessible strict exact-barcode EAN/UPC databases:
- *      1. Palletfly (US wholesale JSON)
- *      2. Heo (EU #1 B2B distributor — English names, exact ETA, high-res x_fk photos)
- *      3. Elbenwald (DE Shopify — 10-digit UPC prefix JSON + B2B created date)
- *      4. KnihyDobrovsky (CZ bookstore — strict Funko GS1 gtin13 + exact ETA)
- *      5. IBS + Algolia (IT catalog — dynamic 1h key, strict Funko GS1 EAN-13)
+ * Execution Modes (RUN_MODE):
+ *   - "prepare" : Loads state.json.gz, sends 1 Start alert, polls 4 bulk EAN DBs, fetches sitemap,
+ *                 builds 100% disjoint 11-worker SKU plan (10 equal shards over 91000..105000 + Shard 11 named-without-photos).
+ *   - "shard"   : Scans ONLY assigned disjoint SKUs for SHARD_ID (1..11), runs Elbenwald prefix check for its own SKUs,
+ *                 streams live alerts with multi-photo albums (sendMediaGroup), holds box-only changes for final summary,
+ *                 writes periodic checkpoints & final shard artifact.
+ *   - "merge"   : Merges all 11 shard artifacts into state.json.gz & history.json without conflicts,
+ *                 sends consolidated Box-Only changes summary + 1 Final Completion Report.
+ *   - "single"  : Standalone single-process mode (for local testing / small ranges).
  */
 
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 import dns from "node:dns";
 import net from "node:net";
 
-// Fix classic Node 22 + GitHub Actions Azure IPv6 blackhole on api.telegram.org (AggregateError ETIMEDOUT)
+// Fix Node 22 + GitHub Actions Azure IPv6 blackhole on api.telegram.org
 dns.setDefaultResultOrder("ipv4first");
 if (typeof net.setDefaultAutoSelectFamily === "function") {
   net.setDefaultAutoSelectFamily(false);
@@ -28,12 +30,16 @@ if (typeof net.setDefaultAutoSelectFamily === "function") {
 // ===================== CONFIGURATION =====================
 const FUNKO_ORIGIN = "https://funko.com";
 const SITE_PATH = process.env.FUNKO_SITE_PATH || "Sites-FunkoUS-Site/en_US";
+const RUN_MODE = (process.env.RUN_MODE || "single").trim().toLowerCase(); // prepare | shard | merge | single
+const SHARD_ID = Number(process.env.SHARD_ID || 0);
+const TOTAL_RANGE_SHARDS = Math.max(1, Number(process.env.TOTAL_RANGE_SHARDS || 10));
+
 const RANGE_START = Number(process.env.RANGE_START || 91000);
-const RANGE_END = Number(process.env.RANGE_END || 103000);
-const WORKER_COUNT = Math.min(8, Math.max(1, Number(process.env.WORKER_COUNT || 6)));
-const BASE_STAGGER_SEC = Math.max(0.1, Number(process.env.BASE_STAGGER_SEC || 0.18));
-const MAX_RUNTIME_MIN = Math.max(5, Number(process.env.MAX_RUNTIME_MIN || 110));
-const MAX_INDIVIDUAL_ALERTS = Math.max(5, Number(process.env.MAX_INDIVIDUAL_ALERTS || 60));
+const RANGE_END = Number(process.env.RANGE_END || 105000);
+const WORKER_COUNT = Math.min(8, Math.max(1, Number(process.env.WORKER_COUNT || 2)));
+const BASE_STAGGER_SEC = Math.max(0.1, Number(process.env.BASE_STAGGER_SEC || 1.65));
+const MAX_RUNTIME_MIN = Math.max(5, Number(process.env.MAX_RUNTIME_MIN || 150));
+const MAX_INDIVIDUAL_ALERTS = Math.max(5, Number(process.env.MAX_INDIVIDUAL_ALERTS || 120));
 
 const SKIP_EAN = String(process.env.SKIP_EAN || "").toLowerCase() === "true";
 const TEST_TELEGRAM_ONLY = String(process.env.TEST_TELEGRAM_ONLY || "").toLowerCase() === "true";
@@ -49,6 +55,12 @@ const STATE_FILE_GZ = path.join(DATA_DIR, "state.json.gz");
 const SUMMARY_FILE = path.join(DATA_DIR, "latest-summary.json");
 const HISTORY_FILE = path.join(DATA_DIR, "history.json");
 const EXTENSION_IMPORT_FILE = path.join(DATA_DIR, "import-from-extension.json");
+
+const BUNDLE_DIR = path.resolve(process.env.BUNDLE_DIR || ".scanner-bundle");
+const SHARDS_DIR = path.resolve(process.env.SHARDS_DIR || ".scanner-shards");
+const SHARD_OUT_FILE = process.env.SHARD_OUT_FILE
+  ? path.resolve(process.env.SHARD_OUT_FILE)
+  : path.join(SHARDS_DIR, `shard-${SHARD_ID}.json.gz`);
 
 const RUN_STARTED_AT = Date.now();
 const DEADLINE_MS = RUN_STARTED_AT + MAX_RUNTIME_MIN * 60 * 1000;
@@ -89,7 +101,14 @@ function htmlToPlainText(html) {
 }
 
 function normCleanText(s) {
-  return String(s || "").replace(/\s+/g, " ").trim();
+  return String(s || "")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeSeriesKey(s) {
+  return normCleanText(s).toLowerCase();
 }
 
 function normalizeImgUrl(u) {
@@ -99,23 +118,17 @@ function normalizeImgUrl(u) {
 }
 
 function formatKztTime(date = new Date()) {
-  // Kazakhstan unified time is UTC+5 year-round (since March 2024)
   const kzt = new Date(date.getTime() + 5 * 3600 * 1000);
   const pad = (n) => String(n).padStart(2, "0");
   return `${pad(kzt.getUTCDate())}.${pad(kzt.getUTCMonth() + 1)}.${kzt.getUTCFullYear()} ${pad(kzt.getUTCHours())}:${pad(kzt.getUTCMinutes())} KZT`;
 }
 
-// GS1 Barcode math (5-digit 889698 + 6-digit 100000+ prefix 199014)
 function calcUPC(sku) {
   const s = String(sku);
   let base = "";
-  if (/^\d{5}$/.test(s)) {
-    base = "889698" + s;
-  } else if (/^1\d{5}$/.test(s)) {
-    base = "199014" + s.slice(1);
-  } else {
-    return "";
-  }
+  if (/^\d{5}$/.test(s)) base = "889698" + s;
+  else if (/^1\d{5}$/.test(s)) base = "199014" + s.slice(1);
+  else return "";
   let odd = 0;
   let even = 0;
   for (let i = 0; i < base.length; i++) {
@@ -151,6 +164,27 @@ async function fetchWithTimeout(url, init = {}, timeoutMs = 15000) {
   });
 }
 
+function writeGzipJson(filePath, obj) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, zlib.gzipSync(JSON.stringify(obj), { level: 6 }));
+}
+
+function readGzipJson(filePath) {
+  const raw = zlib.gunzipSync(fs.readFileSync(filePath)).toString("utf8");
+  return JSON.parse(raw);
+}
+
+function findFilesRecursive(dir, predicate) {
+  const results = [];
+  if (!fs.existsSync(dir)) return results;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) results.push(...findFilesRecursive(full, predicate));
+    else if (predicate(entry.name, full)) results.push(full);
+  }
+  return results;
+}
+
 // ===================== CLASSIFICATION & DIFF =====================
 function isDb404Kind(kind) {
   return kind === "404_leak_photo" || kind === "404_extra_data" || kind === "404_plain" || kind === "went_live";
@@ -158,21 +192,21 @@ function isDb404Kind(kind) {
 
 function hasMoreThanJustSeries(r) {
   return Boolean(
-    (r.name && String(r.name).trim()) ||
-      (r.eanDecoded && r.eanName && String(r.eanName).trim()) ||
-      (r.boxNumber && String(r.boxNumber).trim()) ||
-      (r.eanBoxNumber && String(r.eanBoxNumber).trim()) ||
-      (r.license && String(r.license).trim()) ||
-      (r.sublicense && String(r.sublicense).trim()) ||
-      (r.fandom && String(r.fandom).trim()) ||
-      (r.category && String(r.category).trim()) ||
-      (r.description && String(r.description).trim()) ||
-      (r.exclusivity && String(r.exclusivity).trim()) ||
-      (r.retailerName && String(r.retailerName).trim()) ||
-      (r.flag && String(r.flag).trim()) ||
-      (r.dropInfo && String(r.dropInfo).trim()) ||
-      (r.preSaleDate && String(r.preSaleDate).trim()) ||
-      (r.shipDateMsg && String(r.shipDateMsg).trim()) ||
+    normCleanText(r.name) ||
+      (r.eanDecoded && normCleanText(r.eanName)) ||
+      normCleanText(r.boxNumber) ||
+      normCleanText(r.eanBoxNumber) ||
+      normCleanText(r.license) ||
+      normCleanText(r.sublicense) ||
+      normCleanText(r.fandom) ||
+      normCleanText(r.category) ||
+      normCleanText(r.description) ||
+      normCleanText(r.exclusivity) ||
+      normCleanText(r.retailerName) ||
+      normCleanText(r.flag) ||
+      normCleanText(r.dropInfo) ||
+      normCleanText(r.preSaleDate) ||
+      normCleanText(r.shipDateMsg) ||
       r.isLimited ||
       r.isChase ||
       r.hasOctane5 ||
@@ -182,19 +216,14 @@ function hasMoreThanJustSeries(r) {
 
 function normalizeRecordKind(r) {
   if (!r || r.kind === "already_live" || r.kind === "uncreated_404") return r;
-  if (r.wentLiveFrom404) {
-    r.kind = "went_live";
-  } else if (r.hasPhotos) {
-    r.kind = "404_leak_photo";
-  } else if (hasMoreThanJustSeries(r)) {
-    r.kind = "404_extra_data";
-  } else {
-    r.kind = "404_plain";
-  }
+  if (r.wentLiveFrom404) r.kind = "went_live";
+  else if (r.hasPhotos) r.kind = "404_leak_photo";
+  else if (hasMoreThanJustSeries(r)) r.kind = "404_extra_data";
+  else r.kind = "404_plain";
   return r;
 }
 
-function detectRecordUpdates(prev, next) {
+export function detectRecordUpdates(prev, next) {
   if (!prev || prev.kind === "already_live") return [];
   const diffs = [];
   const fromHtml = Boolean(prev.seededFromHtml);
@@ -202,7 +231,9 @@ function detectRecordUpdates(prev, next) {
   if (prev.kind === "uncreated_404" && isDb404Kind(next.kind)) {
     diffs.push({
       field: "Статус",
-      summary: "Появилась в базе Funko (была HTTP 500)"
+      before: "не было на сайте",
+      after: "появилась скрытая 404-карточка",
+      summary: "Появилась новая скрытая карточка в базе Funko"
     });
     return diffs;
   }
@@ -210,16 +241,25 @@ function detectRecordUpdates(prev, next) {
   if (!prev.online && next.online) {
     diffs.push({
       field: "Публикация",
-      summary: "Вышла в открытую продажу на сайте"
+      before: "скрыта (404)",
+      after: "открыта на сайте",
+      summary: "Фигурка вышла в открытый доступ на funko.com"
     });
   }
 
-  const prevPhotos = prev.photoCount || (Array.isArray(prev.images) ? prev.images.length : 0);
-  const nextPhotos = next.photoCount || (Array.isArray(next.images) ? next.images.length : 0);
-  if (fromHtml ? prevPhotos === 0 && nextPhotos > 0 : nextPhotos > prevPhotos) {
+  const prevImgs = Array.isArray(prev.images) ? prev.images : [];
+  const nextImgs = Array.isArray(next.images) ? next.images : [];
+  const prevPhotos = prev.photoCount || prevImgs.length;
+  const nextPhotos = next.photoCount || nextImgs.length;
+  const addedImgUrls = nextImgs.filter((u) => !prevImgs.includes(u));
+
+  if (fromHtml ? prevPhotos === 0 && nextPhotos > 0 : nextPhotos > prevPhotos || addedImgUrls.length > 0) {
+    const addedCnt = addedImgUrls.length || Math.max(1, nextPhotos - prevPhotos);
     diffs.push({
       field: "Фото Funko",
-      summary: `Фото Funko: ${prevPhotos} -> ${nextPhotos} шт.`
+      before: prevPhotos ? `${prevPhotos} шт.` : "не было",
+      after: `${nextPhotos} шт. (+${addedCnt} новых)`,
+      summary: prevPhotos === 0 ? `Загружены официальные фото: ${nextPhotos} шт.` : `Добавлены новые фото: было ${prevPhotos}, стало ${nextPhotos} шт.`
     });
   }
 
@@ -228,7 +268,9 @@ function detectRecordUpdates(prev, next) {
   if (prevName !== nextName && nextName) {
     diffs.push({
       field: "Имя",
-      summary: prevName ? `Имя: ${prevName} -> ${nextName}` : `Имя: пусто -> ${nextName}`
+      before: prevName || "не было",
+      after: nextName,
+      summary: prevName ? `Изменилось имя: «${prevName}» -> «${nextName}»` : `Добавлено официальное имя: «${nextName}»`
     });
   }
 
@@ -237,7 +279,9 @@ function detectRecordUpdates(prev, next) {
   if (prevBox !== nextBox && nextBox) {
     diffs.push({
       field: "Коробка",
-      summary: prevBox ? `Коробка: #${prevBox} -> #${nextBox}` : `Коробка: пусто -> #${nextBox}`
+      before: prevBox ? `#${prevBox}` : "не было",
+      after: `#${nextBox}`,
+      summary: prevBox ? `Номер коробки: #${prevBox} -> #${nextBox}` : `Присвоен номер коробки: #${nextBox}`
     });
   }
 
@@ -246,31 +290,33 @@ function detectRecordUpdates(prev, next) {
   if (nextPcs !== prevPcs && nextPcs > 0) {
     diffs.push({
       field: "Тираж",
+      before: prevPcs ? `${prevPcs.toLocaleString("ru-RU")} шт.` : "не был указан",
+      after: `${nextPcs.toLocaleString("ru-RU")} шт.`,
       summary: prevPcs
-        ? `Тираж: ${prevPcs.toLocaleString("ru-RU")} -> ${nextPcs.toLocaleString("ru-RU")} шт.`
-        : `Тираж: ${nextPcs.toLocaleString("ru-RU")} шт.`
+        ? `Изменился тираж: ${prevPcs.toLocaleString("ru-RU")} -> ${nextPcs.toLocaleString("ru-RU")} шт.`
+        : `Указан лимитированный тираж: ${nextPcs.toLocaleString("ru-RU")} шт.`
     });
   }
 
-  if (fromHtml) {
-    // HTML export doesn't include secondary fields (exclusivity/drop/flag/full price/desc),
-    // so skip backfilling those as alerts on the first sync and only alert major changes above.
-    return diffs;
-  }
+  if (fromHtml) return diffs;
 
   const prevFlag = normCleanText(prev.loyaltyExclusiveFlag || prev.flag);
   const nextFlag = normCleanText(next.loyaltyExclusiveFlag || next.flag);
   if (prevFlag !== nextFlag && nextFlag) {
     diffs.push({
-      field: "Лимитка",
-      summary: prevFlag ? `Флаг: ${prevFlag} -> ${nextFlag}` : `Флаг: ${nextFlag}`
+      field: "Статус выпуска",
+      before: prevFlag || "обычный",
+      after: nextFlag,
+      summary: prevFlag ? `Статус выпуска: ${prevFlag} -> ${nextFlag}` : `Добавлен статус выпуска: ${nextFlag}`
     });
   }
 
   if (prev.priceValue !== next.priceValue && next.priceValue !== null) {
     diffs.push({
       field: "Цена",
-      summary: `Цена: ${prev.priceFormatted || "—"} -> ${next.priceFormatted}`
+      before: prev.priceFormatted || "не была указана",
+      after: next.priceFormatted,
+      summary: `Цена: ${prev.priceFormatted || "не была указана"} -> ${next.priceFormatted}`
     });
   }
 
@@ -279,7 +325,9 @@ function detectRecordUpdates(prev, next) {
   if (prevExcl !== nextExcl && nextExcl) {
     diffs.push({
       field: "Эксклюзив",
-      summary: prevExcl ? `Эксклюзив: ${prevExcl} -> ${nextExcl}` : `Эксклюзив: ${nextExcl}`
+      before: prevExcl || "не был указан",
+      after: nextExcl,
+      summary: prevExcl ? `Эксклюзивность: ${prevExcl} -> ${nextExcl}` : `Указан эксклюзив: ${nextExcl}`
     });
   }
 
@@ -287,8 +335,10 @@ function detectRecordUpdates(prev, next) {
   const nextDrop = normCleanText(next.dropInfo || next.preSaleDate);
   if (prevDrop !== nextDrop && nextDrop) {
     diffs.push({
-      field: "Дата дропа",
-      summary: prevDrop ? `Дроп: ${prevDrop} -> ${nextDrop}` : `Дроп: ${nextDrop}`
+      field: "Дата выхода",
+      before: prevDrop || "не была указана",
+      after: nextDrop,
+      summary: prevDrop ? `Дата релиза: ${prevDrop} -> ${nextDrop}` : `Назначена дата релиза: ${nextDrop}`
     });
   }
 
@@ -297,7 +347,9 @@ function detectRecordUpdates(prev, next) {
   if (prevSer !== nextSer && nextSer) {
     diffs.push({
       field: "Серия",
-      summary: prevSer ? `Серия: ${prevSer} -> ${nextSer}` : `Серия: ${nextSer}`
+      before: prevSer || "не была указана",
+      after: nextSer,
+      summary: prevSer ? `Серия изменена: «${prevSer}» -> «${nextSer}»` : `Указана серия: «${nextSer}»`
     });
   }
 
@@ -306,7 +358,9 @@ function detectRecordUpdates(prev, next) {
   if (prevLic !== nextLic && nextLic) {
     diffs.push({
       field: "Лицензия",
-      summary: prevLic ? `Лицензия: ${prevLic} -> ${nextLic}` : `Лицензия: ${nextLic}`
+      before: prevLic || "не была указана",
+      after: nextLic,
+      summary: prevLic ? `Лицензия: ${prevLic} -> ${nextLic}` : `Указана лицензия: ${nextLic}`
     });
   }
 
@@ -315,14 +369,26 @@ function detectRecordUpdates(prev, next) {
   if (!prevDesc && nextDesc) {
     diffs.push({
       field: "Описание",
-      summary: "Добавлено описание фигурки"
+      before: "не было",
+      after: "добавлено",
+      summary: "Добавлено официальное текстовое описание фигурки"
     });
   }
 
   return diffs;
 }
 
-// ===================== STATE STORAGE =====================
+// ===================== STATE & HISTORY STORAGE =====================
+function compactItemForSave(r) {
+  if (r.kind === "uncreated_404" && !r.eanDecoded) {
+    return { sku: r.sku, kind: "uncreated_404", checkedAt: r.checkedAt };
+  }
+  if (r.kind === "already_live") {
+    return { sku: r.sku, kind: "already_live", name: r.name || "", checkedAt: r.checkedAt };
+  }
+  return r;
+}
+
 function loadState() {
   const itemsMap = new Map();
   const eanDict = new Map();
@@ -330,19 +396,14 @@ function loadState() {
 
   if (fs.existsSync(STATE_FILE_GZ)) {
     try {
-      const raw = zlib.gunzipSync(fs.readFileSync(STATE_FILE_GZ)).toString("utf8");
-      const parsed = JSON.parse(raw);
+      const parsed = readGzipJson(STATE_FILE_GZ);
       if (parsed && typeof parsed === "object") {
         hasPriorBaseline = Boolean(parsed.hasPriorBaseline);
         if (parsed.eanDict && typeof parsed.eanDict === "object") {
-          for (const [k, v] of Object.entries(parsed.eanDict)) {
-            eanDict.set(k, v);
-          }
+          for (const [k, v] of Object.entries(parsed.eanDict)) eanDict.set(k, v);
         }
         if (Array.isArray(parsed.items)) {
-          for (const item of parsed.items) {
-            itemsMap.set(Number(item.sku), item);
-          }
+          for (const item of parsed.items) itemsMap.set(Number(item.sku), item);
         }
       }
       console.log(`[STATE] Loaded ${itemsMap.size} SKUs, ${eanDict.size} EAN entries (baseline=${hasPriorBaseline})`);
@@ -351,7 +412,6 @@ function loadState() {
     }
   }
 
-  // Optional one-time merge of JSON exported from browser extension
   if (fs.existsSync(EXTENSION_IMPORT_FILE)) {
     try {
       const imported = JSON.parse(fs.readFileSync(EXTENSION_IMPORT_FILE, "utf8"));
@@ -379,33 +439,13 @@ function loadState() {
 function saveState(itemsMap, eanDict, summaryObj) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const compactItems = [];
-  for (const r of itemsMap.values()) {
-    if (r.kind === "uncreated_404" && !r.eanDecoded) {
-      // Keep uncreated 500 stubs super compact
-      compactItems.push({
-        sku: r.sku,
-        kind: "uncreated_404",
-        checkedAt: r.checkedAt
-      });
-    } else if (r.kind === "already_live") {
-      compactItems.push({
-        sku: r.sku,
-        kind: "already_live",
-        name: r.name || "",
-        checkedAt: r.checkedAt
-      });
-    } else {
-      compactItems.push(r);
-    }
-  }
+  for (const r of itemsMap.values()) compactItems.push(compactItemForSave(r));
 
   const dictObj = {};
-  for (const [k, v] of eanDict.entries()) {
-    dictObj[k] = v;
-  }
+  for (const [k, v] of eanDict.entries()) dictObj[k] = v;
 
   const payload = JSON.stringify({
-    version: "1.0",
+    version: "2.0",
     updatedAt: new Date().toISOString(),
     hasPriorBaseline: true,
     items: compactItems,
@@ -418,6 +458,90 @@ function saveState(itemsMap, eanDict, summaryObj) {
   console.log(`[STATE] Saved ${compactItems.length} SKUs + ${eanDict.size} EANs (${kb} KB gzip)`);
 }
 
+function loadHistoryEvents() {
+  if (!fs.existsSync(HISTORY_FILE)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(HISTORY_FILE, "utf8"));
+    return Array.isArray(parsed?.events) ? parsed.events : [];
+  } catch (e) {
+    console.warn("[HISTORY] Could not read history.json:", e.message);
+    return [];
+  }
+}
+
+function saveHistoryEvents(prevEvents, newEvents) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const cutoffMs = Date.now() - 95 * 24 * 3600 * 1000;
+  // Deduplicate exact same (ts + sku + type) in case periodic checkpoint already saved some
+  const seenKey = new Set();
+  const combined = [];
+  for (const ev of [...newEvents, ...prevEvents]) {
+    const t = Date.parse(ev?.ts || "");
+    if (Number.isNaN(t) || t < cutoffMs) continue;
+    const key = `${ev.sku}|${ev.type}|${(ev.notes || []).join(";")}|${String(ev.ts).slice(0, 16)}`;
+    if (seenKey.has(key)) continue;
+    seenKey.add(key);
+    combined.push(ev);
+  }
+  combined.sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts));
+  const trimmed = combined.slice(0, 10000);
+  fs.writeFileSync(
+    HISTORY_FILE,
+    JSON.stringify({
+      updatedAt: new Date().toISOString(),
+      totalEvents: trimmed.length,
+      events: trimmed
+    })
+  );
+  const kb = (fs.statSync(HISTORY_FILE).size / 1024).toFixed(1);
+  console.log(`[HISTORY] Saved ${trimmed.length} events (+${newEvents.length} new, ${kb} KB)`);
+}
+
+function buildHistoryEntry(sku, type, rec, notes, changes = [], newImages = [], isNewSeries = false) {
+  const allImgs = rec.hasPhotos && Array.isArray(rec.images) && rec.images.length > 0
+    ? rec.images
+    : rec.eanImageUrl
+    ? [rec.eanImageUrl]
+    : [];
+  const features = [];
+  if (rec.isChase || rec.eanHasChaseHint) features.push("Chase");
+  if (rec.eanHasGitdHint) features.push("Glow-in-the-Dark");
+  if (rec.eanHasFlockedHint) features.push("Flocked");
+  if (rec.hasOctane5) features.push("Octane5");
+  if (rec.figureHeight) features.push(rec.figureHeight);
+
+  return {
+    ts: new Date().toISOString(),
+    sku,
+    type,
+    isNewSeries: Boolean(isNewSeries),
+    title: rec.name || rec.eanName || rec.series || `SKU ${sku}`,
+    name: rec.name || "",
+    eanName: rec.eanName || "",
+    boxNumber: rec.boxNumber || rec.eanBoxNumber || "",
+    price: rec.priceFormatted && rec.priceFormatted !== "—" ? rec.priceFormatted : rec.eanEurPrice || rec.eanWholesaleUsd || "",
+    series: rec.series || "",
+    license: rec.license || "",
+    exclusivity: rec.exclusivity || rec.retailerName || "",
+    features,
+    description: rec.description ? String(rec.description).slice(0, 320) : "",
+    isLimited: Boolean(rec.isLimited),
+    loyaltyFlag: rec.loyaltyExclusiveFlag || rec.flag || "",
+    pieceCount: rec.loyaltyExclusivePieceCount || null,
+    dropInfo: rec.dropInfo || rec.preSaleDate || "",
+    notes: notes || [],
+    changes: changes || [],
+    imgUrl: allImgs[0] || "",
+    allImages: allImgs.slice(0, 10),
+    newImages: (newImages || []).slice(0, 10),
+    photoCount: rec.photoCount || allImgs.length,
+    ean13: rec.ean13 || calcEAN13(sku),
+    eanSources: rec.eanSources || [],
+    eanEta: rec.eanExactEta || "",
+    pdpLink: rec.pdpLink || `${FUNKO_ORIGIN}/${sku}.html`
+  };
+}
+
 // ===================== 5 VERIFIED SERVER EAN DATABASES =====================
 function mergeEanDictEntry(eanDict, barcode, patch) {
   const upc = normalizeBarcodeToUpc12(barcode);
@@ -425,9 +549,7 @@ function mergeEanDictEntry(eanDict, barcode, patch) {
   const prev = eanDict.get(upc) || { upc, ean13: "0" + upc };
   const next = { ...prev };
   for (const [k, v] of Object.entries(patch)) {
-    if (v !== undefined && v !== null && v !== "") {
-      next[k] = v;
-    }
+    if (v !== undefined && v !== null && v !== "") next[k] = v;
   }
   eanDict.set(upc, next);
   return next;
@@ -449,7 +571,7 @@ function synthesizeBestEanTitle(entry) {
 }
 
 function applyEanEntryToRecord(rec, entry) {
-  if (!rec || !entry || rec.kind === "already_live") return { changed: false, notes: [] };
+  if (!rec || !entry || rec.kind === "already_live") return { changed: false, notes: [], changes: [], newImages: [] };
   const prevHadAnyName = Boolean(normCleanText(rec.name) || normCleanText(rec.eanName));
   const prevEanName = normCleanText(rec.eanName);
   const prevEanImg = rec.eanImageUrl || "";
@@ -457,7 +579,7 @@ function applyEanEntryToRecord(rec, entry) {
 
   const bestName = synthesizeBestEanTitle(entry);
   const hasExtra = Boolean(bestName || entry.heoImageUrl || entry.kdImageUrl || entry.heoEta || entry.kdEta);
-  if (!hasExtra) return { changed: false, notes: [] };
+  if (!hasExtra) return { changed: false, notes: [], changes: [], newImages: [] };
 
   const sources = [];
   if (entry.pfName) sources.push("Palletfly");
@@ -515,18 +637,30 @@ function applyEanEntryToRecord(rec, entry) {
   normalizeRecordKind(rec);
 
   const notes = [];
+  const changes = [];
+  const newImages = [];
+
   if (!prevHadAnyName && bestName) {
-    notes.push(`Раскрыто имя по EAN (${sources.join(", ")}): ${bestName}`);
+    const summary = `Раскрыто имя по EAN (${sources.join(", ")}): «${bestName}»`;
+    notes.push(summary);
+    changes.push({ field: "Имя (EAN)", before: "скрыто на Funko", after: bestName, summary });
   } else if (!rec.seededFromHtml && prevEanName && bestName && prevEanName !== bestName && !normCleanText(rec.name)) {
-    notes.push(`Уточнено имя по EAN: ${bestName}`);
+    const summary = `Уточнено имя по EAN: «${bestName}»`;
+    notes.push(summary);
+    changes.push({ field: "Имя (EAN)", before: prevEanName, after: bestName, summary });
   }
   if (!rec.seededFromHtml && !rec.hasPhotos && !prevEanImg && rec.eanImageUrl) {
-    notes.push("Появилось превью-фото в B2B-базе");
+    const summary = "Найдено превью-фото во внешней B2B-базе";
+    notes.push(summary);
+    changes.push({ field: "Фото (B2B)", before: "не было", after: "добавлено превью", summary });
+    newImages.push(rec.eanImageUrl);
   }
   if (!rec.seededFromHtml && !prevEanEta && rec.eanExactEta) {
-    notes.push(`Появилась дата релиза (ETA): ${rec.eanExactEta}`);
+    const summary = `Найдена дата релиза (ETA): ${rec.eanExactEta}`;
+    notes.push(summary);
+    changes.push({ field: "Дата релиза (ETA)", before: "не была указана", after: rec.eanExactEta, summary });
   }
-  return { changed: notes.length > 0, notes };
+  return { changed: notes.length > 0, notes, changes, newImages };
 }
 
 // 1. Palletfly
@@ -572,7 +706,7 @@ async function fetchPalletfly(eanDict, isInitial) {
   return ingested;
 }
 
-// 2. Heo (EU #1 B2B Distributor)
+// 2. Heo
 async function fetchHeo(eanDict, isInitial) {
   const queries = [
     { searchParams: "Me57_FCoS", limit: 1200 },
@@ -607,9 +741,7 @@ async function fetchHeo(eanDict, isInitial) {
         const stInfo = Array.isArray(art.stateInformation) ? art.stateInformation[0] || {} : {};
 
         let upc = normalizeBarcodeToUpc12(info.barcode || art.barcode || "");
-        if (!upc && /^FK(\d{5,6})$/i.test(fkCode)) {
-          upc = calcUPC(fkCode.replace(/^FK/i, ""));
-        }
+        if (!upc && /^FK(\d{5,6})$/i.test(fkCode)) upc = calcUPC(fkCode.replace(/^FK/i, ""));
         if (!upc || (!upc.startsWith("889698") && !upc.startsWith("199014"))) continue;
 
         const title = normCleanText(art.localization?.enName || art.localization?.deName || art.name || "");
@@ -646,10 +778,13 @@ async function fetchHeo(eanDict, isInitial) {
   return ingested;
 }
 
-// 3. Elbenwald (10-digit UPC prefix suggest JSON)
-async function fetchElbenwaldPrefixes(eanDict, itemsMap) {
+// 3. Elbenwald (scoped strictly to targetSkusSet when running in shard mode!)
+async function fetchElbenwaldPrefixes(eanDict, itemsMap, targetSkusSet = null) {
   const prefixes = new Set();
+  const patchObj = {};
+
   for (const r of itemsMap.values()) {
+    if (targetSkusSet && !targetSkusSet.has(r.sku)) continue;
     if (!isDb404Kind(r.kind) || r.kind === "went_live") continue;
     if (normCleanText(r.name) || r.eanDecoded) continue;
     if (r.kind !== "404_extra_data" && !r.isLimited) continue;
@@ -657,7 +792,7 @@ async function fetchElbenwaldPrefixes(eanDict, itemsMap) {
     if (upc && upc.length >= 10) prefixes.add(upc.slice(0, 10));
   }
 
-  const list = Array.from(prefixes).slice(0, 80);
+  const list = Array.from(prefixes).slice(0, targetSkusSet ? 25 : 80);
   const seenHandles = new Set();
   let matched = 0;
 
@@ -684,7 +819,7 @@ async function fetchElbenwaldPrefixes(eanDict, itemsMap) {
           const v = prod.variants?.[0] || {};
           const upc = normalizeBarcodeToUpc12(v.barcode || "");
           if (!upc || (!upc.startsWith("889698") && !upc.startsWith("199014"))) continue;
-          mergeEanDictEntry(eanDict, upc, {
+          const patch = {
             ewTitle: normCleanText(prod.title || ""),
             ewPriceEur: v.price ? `${v.price} €` : "",
             ewCreatedDate: prod.created_at ? String(prod.created_at).slice(0, 10) : "",
@@ -692,16 +827,18 @@ async function fetchElbenwaldPrefixes(eanDict, itemsMap) {
             ewGrams: v.grams || null,
             ewImageUrl: prod.image?.src || prod.images?.[0]?.src || "",
             ewUrl: `https://elbenwald.de/products/${handle}`
-          });
+          };
+          const merged = mergeEanDictEntry(eanDict, upc, patch);
+          if (merged) patchObj[upc] = merged;
           matched++;
         } catch (_) {}
       }
     } catch (_) {}
   }
-  return matched;
+  return { matched, patchObj };
 }
 
-// 4. KnihyDobrovsky (CZ bookstore — strict Funko GS1 gtin13 + exact DD.MM.YYYY date)
+// 4. KnihyDobrovsky
 function parseKnihyDobrovskyProductHtml(eanDict, html, pageUrl) {
   if (!html) return false;
   let gtin = "";
@@ -770,7 +907,7 @@ async function fetchKnihyDobrovsky(eanDict) {
   return ingested;
 }
 
-// 5. IBS + Algolia (dynamic 1h key, index prd_IBS_year_desc, strict Funko GS1 EAN-13)
+// 5. IBS + Algolia
 async function fetchIbsAlgolia(eanDict) {
   let ingested = 0;
   try {
@@ -835,7 +972,7 @@ async function fetchIbsAlgolia(eanDict) {
   return ingested;
 }
 
-// ===================== FUNKO.COM PARSER & AIMD SCANNER =====================
+// ===================== FUNKO.COM PARSER =====================
 async function fetchSitemapLiveSet() {
   const set = new Set();
   try {
@@ -847,9 +984,7 @@ async function fetchSitemapLiveSet() {
     const body = await r.text();
     const re = /\/(\d{4,7})\.html<\/loc>/g;
     let m;
-    while ((m = re.exec(body)) !== null) {
-      set.add(Number(m[1]));
-    }
+    while ((m = re.exec(body)) !== null) set.add(Number(m[1]));
     console.log(`[SITEMAP] Loaded ${set.size} live published SKUs`);
   } catch (e) {
     console.warn(`[SITEMAP] Error (${e.message}) — continuing with online===false filter`);
@@ -882,7 +1017,7 @@ function parseSkuResponse(sku, httpStatus, data, inSitemap, prevRec, eanDict) {
     };
     const cached = upc ? eanDict.get(upc) : null;
     if (cached) applyEanEntryToRecord(uncreated, cached);
-    return { rec: uncreated, diffs: [], isNew404: false };
+    return { rec: uncreated, diffs: [], isNew404: false, newlyAddedImages: [] };
   }
 
   const p = data.product;
@@ -898,7 +1033,8 @@ function parseSkuResponse(sku, httpStatus, data, inSitemap, prevRec, eanDict) {
         checkedAt: now
       },
       diffs: [],
-      isNew404: false
+      isNew404: false,
+      newlyAddedImages: []
     };
   }
 
@@ -949,21 +1085,21 @@ function parseSkuResponse(sku, httpStatus, data, inSitemap, prevRec, eanDict) {
     online: Boolean(p.online),
     wentLiveFrom404: Boolean(p.online && wasTracked404),
     inSitemap: Boolean(inSitemap),
-    name: p.productName || p.productTitle || "",
-    boxNumber: p.boxNumber || "",
-    series: p.series || "",
-    license: p.license || "",
-    sublicense: p.sublicense || "",
-    fandom: p.fandom || "",
-    category: p.primaryCategory?.displayName || "",
+    name: normCleanText(p.productName || p.productTitle || ""),
+    boxNumber: normCleanText(p.boxNumber || ""),
+    series: normCleanText(p.series || ""),
+    license: normCleanText(p.license || ""),
+    sublicense: normCleanText(p.sublicense || ""),
+    fandom: normCleanText(p.fandom || ""),
+    category: normCleanText(p.primaryCategory?.displayName || ""),
     priceFormatted: salesPriceFmt,
     priceValue: salesPriceVal,
     isLimited,
     loyaltyExclusiveFlag: loyaltyFlag,
     loyaltyExclusivePieceCount: pieceCount,
     flag: generalFlag,
-    exclusivity: p.exclusivity || "",
-    retailerName: p.retailerName || "",
+    exclusivity: normCleanText(p.exclusivity || ""),
+    retailerName: normCleanText(p.retailerName || ""),
     hasOctane5:
       (typeof p.pdpContent === "string" && p.pdpContent.toLowerCase().includes("octane5")) ||
       descText.toLowerCase().includes("octane5"),
@@ -1003,49 +1139,22 @@ function parseSkuResponse(sku, httpStatus, data, inSitemap, prevRec, eanDict) {
   };
 
   const cachedEan = upc ? eanDict.get(upc) : null;
-  if (cachedEan) {
-    applyEanEntryToRecord(rec, cachedEan);
-  }
+  if (cachedEan) applyEanEntryToRecord(rec, cachedEan);
   normalizeRecordKind(rec);
 
   const isBrandNew404 = !prevRec || prevRec.kind === "uncreated_404";
+  const prevImagesSet = new Set(Array.isArray(prevRec?.images) ? prevRec.images : []);
+  const newlyAddedImages = isBrandNew404
+    ? photos.slice()
+    : prevRec?.seededFromHtml && prevRec.hasPhotos
+    ? []
+    : photos.filter((u) => !prevImagesSet.has(u));
+
   const diffs = detectRecordUpdates(prevRec, rec);
-  return { rec, diffs, isNew404: isBrandNew404 };
+  return { rec, diffs, isNew404: isBrandNew404, newlyAddedImages };
 }
 
-// ===================== HISTORY LOG (for /day, /week, /month, /period commands) =====================
-function loadHistoryEvents() {
-  if (!fs.existsSync(HISTORY_FILE)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(HISTORY_FILE, "utf8"));
-    return Array.isArray(parsed?.events) ? parsed.events : [];
-  } catch (e) {
-    console.warn("[HISTORY] Could not read history.json:", e.message);
-    return [];
-  }
-}
-
-function saveHistoryEvents(prevEvents, newEvents) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const cutoffMs = Date.now() - 95 * 24 * 3600 * 1000;
-  const combined = [...newEvents, ...prevEvents].filter((ev) => {
-    const t = Date.parse(ev?.ts || "");
-    return !Number.isNaN(t) && t >= cutoffMs;
-  });
-  const trimmed = combined.slice(0, 8000);
-  fs.writeFileSync(
-    HISTORY_FILE,
-    JSON.stringify({
-      updatedAt: new Date().toISOString(),
-      totalEvents: trimmed.length,
-      events: trimmed
-    })
-  );
-  const kb = (fs.statSync(HISTORY_FILE).size / 1024).toFixed(1);
-  console.log(`[HISTORY] Saved ${trimmed.length} events (+${newEvents.length} new, ${kb} KB)`);
-}
-
-// ===================== TELEGRAM MULTI-SUBSCRIBER NOTIFIER =====================
+// ===================== TELEGRAM MULTI-SUBSCRIBER & ALBUM NOTIFIER =====================
 const STATIC_CHAT_IDS = TG_CHAT_ID
   ? TG_CHAT_ID.split(/[\s,;]+/)
       .map((s) => s.trim())
@@ -1057,19 +1166,12 @@ let lastRecipientsSyncAt = 0;
 
 async function refreshRecipients(force = false) {
   if (!SUBSCRIBERS_API_URL || !WORKER_API_SECRET) return Array.from(activeRecipients);
-  if (!force && Date.now() - lastRecipientsSyncAt < 5000) {
-    return Array.from(activeRecipients);
-  }
+  if (!force && Date.now() - lastRecipientsSyncAt < 5000) return Array.from(activeRecipients);
   lastRecipientsSyncAt = Date.now();
   try {
     const r = await fetchWithTimeout(
       SUBSCRIBERS_API_URL,
-      {
-        headers: {
-          Authorization: `Bearer ${WORKER_API_SECRET}`,
-          Accept: "application/json"
-        }
-      },
+      { headers: { Authorization: `Bearer ${WORKER_API_SECRET}`, Accept: "application/json" } },
       12000
     );
     if (r.ok) {
@@ -1078,14 +1180,9 @@ async function refreshRecipients(force = false) {
         activeRecipients.clear();
         for (const id of STATIC_CHAT_IDS) activeRecipients.add(String(id));
         for (const id of j.subscribers) {
-          if (id !== undefined && id !== null && String(id).trim()) {
-            activeRecipients.add(String(id).trim());
-          }
+          if (id !== undefined && id !== null && String(id).trim()) activeRecipients.add(String(id).trim());
         }
-        console.log(`[TG] Active recipients synced: ${activeRecipients.size} chat(s)`);
       }
-    } else {
-      console.warn(`[TG] Subscribers API returned HTTP ${r.status}`);
     }
   } catch (e) {
     console.warn(`[TG] Could not fetch subscribers from Worker: ${e.message}`);
@@ -1093,30 +1190,10 @@ async function refreshRecipients(force = false) {
   return Array.from(activeRecipients);
 }
 
-async function pushLiveEventToWorker(sku, type, rec, notes) {
-  if (DRY_RUN || !SUBSCRIBERS_API_URL || !WORKER_API_SECRET) return;
+async function pushLiveEventToWorker(entry) {
+  if (DRY_RUN || !SUBSCRIBERS_API_URL || !WORKER_API_SECRET || !entry) return;
   try {
     const eventUrl = SUBSCRIBERS_API_URL.replace(/\/subscribers\/?$/, "/event");
-    const entry = {
-      ts: new Date().toISOString(),
-      sku,
-      type,
-      title: rec.name || rec.eanName || rec.series || `SKU ${sku}`,
-      name: rec.name || "",
-      eanName: rec.eanName || "",
-      boxNumber: rec.boxNumber || rec.eanBoxNumber || "",
-      price: rec.priceFormatted && rec.priceFormatted !== "—" ? rec.priceFormatted : rec.eanEurPrice || rec.eanWholesaleUsd || "",
-      series: rec.series || "",
-      license: rec.license || "",
-      isLimited: Boolean(rec.isLimited),
-      pieceCount: rec.loyaltyExclusivePieceCount || null,
-      notes: notes || [],
-      imgUrl: rec.hasPhotos ? rec.images[0] : rec.eanImageUrl || "",
-      photoCount: rec.photoCount || 0,
-      eanSources: rec.eanSources || [],
-      eanEta: rec.eanExactEta || "",
-      pdpLink: rec.pdpLink || `${FUNKO_ORIGIN}/${sku}.html`
-    };
     await fetchWithTimeout(
       eventUrl,
       {
@@ -1143,10 +1220,7 @@ async function markBlockedRecipient(chatId) {
       unsubUrl,
       {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${WORKER_API_SECRET}`,
-          "Content-Type": "application/json"
-        },
+        headers: { Authorization: `Bearer ${WORKER_API_SECRET}`, "Content-Type": "application/json" },
         body: JSON.stringify({ chatId: cid })
       },
       8000
@@ -1172,7 +1246,6 @@ async function tgApiJson(method, bodyObj) {
       const j = await r.json().catch(() => ({ ok: false }));
       if (j.ok) return j;
       if (r.status === 403 || (r.status === 400 && /chat not found/i.test(j.description || ""))) {
-        console.warn(`[TG] Chat ${bodyObj.chat_id} blocked/unreachable — skipping.`);
         await markBlockedRecipient(bodyObj.chat_id);
         return j;
       }
@@ -1187,7 +1260,7 @@ async function tgApiJson(method, bodyObj) {
     } catch (err) {
       if (attempt === 3) {
         console.error(`[TG] ${method} network error for ${bodyObj.chat_id}:`, err?.cause?.code || err?.message || err);
-        return { ok: false, error: String(err?.message || err) };
+        return { ok: false };
       }
     }
     await sleep(1500 * attempt);
@@ -1212,17 +1285,11 @@ async function sendTelegramText(htmlText, disablePreview = true, opts = {}) {
     if (buf) chunks.push(buf);
   }
 
-  const targets = opts.adminOnly
-    ? ADMIN_CHAT_ID
-      ? [ADMIN_CHAT_ID]
-      : []
-    : await refreshRecipients(false);
+  const targets = opts.adminOnly ? (ADMIN_CHAT_ID ? [ADMIN_CHAT_ID] : []) : await refreshRecipients(false);
 
   if (DRY_RUN) {
     for (const chunk of chunks) {
-      console.log(
-        `\n--- [DRY-RUN TELEGRAM TEXT -> ${targets.length || 1} chat(s)] ---\n` + chunk + "\n-------------------------------"
-      );
+      console.log(`\n--- [DRY-RUN TELEGRAM TEXT -> ${targets.length || 1} chat(s)] ---\n${chunk}\n-------------------------------`);
     }
     return;
   }
@@ -1241,36 +1308,125 @@ async function sendTelegramText(htmlText, disablePreview = true, opts = {}) {
   }
 }
 
-async function sendTelegramPhotoCard(imgUrl, captionHtml) {
+async function downloadImageBlob(imgUrl) {
+  try {
+    const fetchUrl = imgUrl.includes("funko.com/dw/image") ? `${imgUrl}?sw=1000&sh=1000` : imgUrl;
+    const r = await fetchWithTimeout(fetchUrl, {}, 15000);
+    if (!r.ok) return null;
+    const arrBuf = await r.arrayBuffer();
+    const ct = r.headers.get("content-type") || "image/jpeg";
+    const ext = ct.includes("png") ? "png" : "jpg";
+    return { blob: new Blob([arrBuf], { type: ct }), ext, url: imgUrl };
+  } catch (_) {
+    return null;
+  }
+}
+
+function trimSafeHtmlCaption(captionHtml, maxVisibleChars = 950) {
+  const visibleLen = (s) => decodeHtmlEntities(String(s || "").replace(/<[^>]+>/g, "")).length;
+  if (visibleLen(captionHtml) <= maxVisibleChars) return captionHtml;
+  const lines = String(captionHtml || "").split("\n");
+  const kept = [];
+  let acc = 0;
+  for (const line of lines) {
+    const len = visibleLen(line) + (kept.length > 0 ? 1 : 0);
+    if (acc + len > maxVisibleChars) break;
+    kept.push(line);
+    acc += len;
+  }
+  return kept.join("\n");
+}
+
+// Attaches ALL newly appeared images (1 -> sendPhoto; 2..10 -> sendMediaGroup album!) with file_id caching across subscribers
+export async function sendTelegramImagesPost(imgUrls, captionHtml) {
+  const uniqueUrls = Array.from(new Set((imgUrls || []).filter(Boolean))).slice(0, 10);
   const targets = await refreshRecipients(false);
+
   if (DRY_RUN) {
     console.log(
-      `\n--- [DRY-RUN TELEGRAM PHOTO -> ${targets.length || 1} chat(s): ${imgUrl}] ---\n${captionHtml}\n-------------------------------`
+      `\n--- [DRY-RUN TELEGRAM MEDIA (${uniqueUrls.length} img) -> ${targets.length || 1} chat(s)] ---\nIMAGES: ${uniqueUrls.join(", ")}\n${captionHtml}\n-------------------------------`
     );
     return true;
   }
   if (!TG_BOT_TOKEN || targets.length === 0) return false;
-
-  // Download photo ONCE, upload multipart to first subscriber, reuse Telegram file_id for all remaining subscribers!
-  let imgBlob = null;
-  let imgExt = "jpg";
-  if (imgUrl) {
-    try {
-      const fetchImgUrl = imgUrl.includes("funko.com/dw/image") ? `${imgUrl}?sw=900&sh=900` : imgUrl;
-      const imgRes = await fetchWithTimeout(fetchImgUrl, {}, 15000);
-      if (imgRes.ok) {
-        const arrBuf = await imgRes.arrayBuffer();
-        const ct = imgRes.headers.get("content-type") || "image/jpeg";
-        imgExt = ct.includes("png") ? "png" : "jpg";
-        imgBlob = new Blob([arrBuf], { type: ct });
-      }
-    } catch (_) {}
+  if (uniqueUrls.length === 0) {
+    await sendTelegramText(captionHtml, true);
+    return true;
   }
 
-  if (imgBlob) {
+  const downloaded = (await Promise.all(uniqueUrls.map(downloadImageBlob))).filter(Boolean);
+  const shortCap = trimSafeHtmlCaption(captionHtml, 950);
+
+  // Case A: 2..10 images -> Telegram Album (sendMediaGroup) so ALL new photos appear in ONE post!
+  if (downloaded.length >= 2) {
+    let cachedFileIds = null;
+    let anySent = false;
+
+    for (const chatId of targets) {
+      if (cachedFileIds && cachedFileIds.length === downloaded.length) {
+        const mediaArr = cachedFileIds.map((fid, idx) =>
+          idx === 0 ? { type: "photo", media: fid, caption: shortCap, parse_mode: "HTML" } : { type: "photo", media: fid }
+        );
+        const res = await tgApiJson("sendMediaGroup", { chat_id: chatId, media: mediaArr });
+        if (res?.ok) anySent = true;
+        await sleep(150);
+        continue;
+      }
+
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const fd = new FormData();
+        fd.append("chat_id", chatId);
+        const mediaMeta = downloaded.map((d, idx) => {
+          const field = `photo${idx}`;
+          fd.append(field, d.blob, `funko_${idx + 1}.${d.ext}`);
+          return idx === 0
+            ? { type: "photo", media: `attach://${field}`, caption: shortCap, parse_mode: "HTML" }
+            : { type: "photo", media: `attach://${field}` };
+        });
+        fd.append("media", JSON.stringify(mediaMeta));
+
+        try {
+          const tgRes = await fetchWithTimeout(
+            `https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMediaGroup`,
+            { method: "POST", body: fd },
+            35000
+          );
+          const tgJson = await tgRes.json().catch(() => ({ ok: false }));
+          if (tgJson.ok && Array.isArray(tgJson.result)) {
+            anySent = true;
+            const fids = tgJson.result
+              .map((m) => (Array.isArray(m?.photo) && m.photo.length > 0 ? m.photo[m.photo.length - 1].file_id : ""))
+              .filter(Boolean);
+            if (fids.length === downloaded.length) cachedFileIds = fids;
+            break;
+          }
+          if (tgRes.status === 403 || (tgRes.status === 400 && /chat not found/i.test(tgJson.description || ""))) {
+            await markBlockedRecipient(chatId);
+            break;
+          }
+          if (tgRes.status === 429 && tgJson.parameters?.retry_after) {
+            await sleep((tgJson.parameters.retry_after + 1) * 1000);
+            continue;
+          }
+          break;
+        } catch (_) {
+          break;
+        }
+      }
+      await sleep(targets.length > 1 ? 200 : 1200);
+    }
+
+    if (anySent) {
+      if (targets.length > 1) await sleep(950);
+      return true;
+    }
+  }
+
+  // Case B: 1 image -> sendPhoto
+  if (downloaded.length === 1) {
+    const d = downloaded[0];
     let cachedFileId = "";
     let anySent = false;
-    const shortCap = captionHtml.slice(0, 1020);
 
     for (const chatId of targets) {
       if (cachedFileId) {
@@ -1288,7 +1444,7 @@ async function sendTelegramPhotoCard(imgUrl, captionHtml) {
       for (let attempt = 1; attempt <= 2; attempt++) {
         const fd = new FormData();
         fd.append("chat_id", chatId);
-        fd.append("photo", imgBlob, `funko.${imgExt}`);
+        fd.append("photo", d.blob, `funko.${d.ext}`);
         fd.append("caption", shortCap);
         fd.append("parse_mode", "HTML");
 
@@ -1302,9 +1458,7 @@ async function sendTelegramPhotoCard(imgUrl, captionHtml) {
           if (tgJson.ok) {
             anySent = true;
             const sizes = tgJson.result?.photo;
-            if (Array.isArray(sizes) && sizes.length > 0) {
-              cachedFileId = sizes[sizes.length - 1].file_id || "";
-            }
+            if (Array.isArray(sizes) && sizes.length > 0) cachedFileId = sizes[sizes.length - 1].file_id || "";
             break;
           }
           if (tgRes.status === 403 || (tgRes.status === 400 && /chat not found/i.test(tgJson.description || ""))) {
@@ -1329,61 +1483,82 @@ async function sendTelegramPhotoCard(imgUrl, captionHtml) {
     }
   }
 
-  // Clean fallback to text message with direct photo link
-  const fallbackText = imgUrl
-    ? `${captionHtml}\nФото: <a href="${escHtml(imgUrl)}">Открыть изображение</a>`
-    : captionHtml;
-  await sendTelegramText(fallbackText, false);
+  // Fallback to text with clickable image links
+  const photoLinks = uniqueUrls.map((u, i) => `<a href="${escHtml(u)}">Фото ${i + 1}</a>`).join(" · ");
+  await sendTelegramText(`${captionHtml}\nФото: ${photoLinks}`, false);
   return true;
 }
 
-function formatAlertCard(event) {
+// Clear, immediately scannable Russian post format — puts WHAT CHANGED right at the top!
+export function formatAlertCard(event) {
   const r = event.rec;
-  const headerMap = {
-    new_photo_leak: "НОВЫЙ СЛИВ С ФОТО (404)",
-    got_photos: "ЗАГРУЖЕНЫ ФОТО НА FUNKO (404)",
-    went_live: "ВЫШЛА В ПРОДАЖУ НА FUNKO.COM (БЫЛА 404)",
-    limited_update: "ЛИМИТКА / ТИРАЖ (404)",
-    field_update: "ОБНОВЛЕНИЕ 404-КАРТОЧКИ",
-    ean_unlocked: "РАСКРЫТО ЧЕРЕЗ EAN-БАЗЫ",
-    new_extra_data: "НОВАЯ 404-КАРТОЧКА С ДАННЫМИ"
-  };
+  const changes = event.changes || [];
+  const notes = event.notes || [];
+  const hasNameDiff = changes.some((c) => c.field === "Имя");
 
-  const title = r.name || r.eanName || r.series || `Скрытая карточка SKU ${r.sku}`;
+  let headline = "ОБНОВИЛИСЬ ДАННЫЕ КАРТОЧКИ (404)";
+  if (event.type === "new_photo_leak") headline = "НОВЫЙ СЛИВ С ОФИЦИАЛЬНЫМ ФОТО (404)";
+  else if (event.type === "got_photos") headline = "ЗАГРУЖЕНЫ ОФИЦИАЛЬНЫЕ ФОТО (404)";
+  else if (event.type === "went_live") headline = "ФИГУРКА ВЫШЛА НА САЙТ FUNKO.COM";
+  else if (event.type === "limited_update") headline = "ЛИМИТИРОВАННАЯ ФИГУРКА / ТИРАЖ (404)";
+  else if (event.type === "new_series_figure") headline = `НОВАЯ СЕРИЯ НА FUNKO: ${r.series || "БЕЗ НАЗВАНИЯ"} (404)`;
+  else if (event.type === "new_figure_in_series") headline = "НОВАЯ СКОРАЯ ФИГУРКА В БАЗЕ (404)";
+  else if (event.type === "ean_unlocked") headline = "РАСКРЫТО НАЗВАНИЕ ЧЕРЕЗ БАЗЫ EAN (404)";
+  else if (event.type === "field_update" && hasNameDiff) headline = "ДОБАВЛЕНО НАЗВАНИЕ ФИГУРКИ (404)";
+  else if (event.type === "new_extra_data") headline = "НОВАЯ 404-КАРТОЧКА С ДАННЫМИ";
+
+  const displayTitle = r.name || r.eanName || (r.series ? `${r.series} (имя пока скрыто)` : `Скрытая карточка SKU ${r.sku}`);
   const lines = [];
-  lines.push(`<b>${headerMap[event.type] || "ОБНОВЛЕНИЕ FUNKO"}</b>`);
-  lines.push("");
-  lines.push(`<b>${escHtml(title)}</b>`);
-  if (!r.name && r.eanName) {
-    lines.push(`<i>На Funko имя скрыто — раскрыто по EAN (${escHtml((r.eanSources || []).join(", "))})</i>`);
+
+  lines.push(`<b>${escHtml(headline)}</b>`);
+  lines.push(`<b>${escHtml(displayTitle)}</b>`);
+
+  // Put "Что изменилось" FIRST so the reader understands the update in 1 second!
+  if (changes.length > 0 || notes.length > 0) {
+    lines.push("");
+    lines.push("<b>Что изменилось:</b>");
+    if (changes.length > 0) {
+      for (const c of changes.slice(0, 6)) {
+        if (c.before && c.after && c.before !== "не было" && c.before !== "скрыто на Funko") {
+          lines.push(`• <b>${escHtml(c.field)}:</b> ${escHtml(c.before)} -&gt; <b>${escHtml(c.after)}</b>`);
+        } else if (c.after) {
+          lines.push(`• <b>${escHtml(c.field)}:</b> <b>${escHtml(c.after)}</b> <i>(ранее: ${escHtml(c.before || "пусто")})</i>`);
+        } else {
+          lines.push(`• ${escHtml(c.summary)}`);
+        }
+      }
+    } else {
+      for (const n of notes.slice(0, 6)) lines.push(`• ${escHtml(n)}`);
+    }
   }
 
-  const metaLine = [`SKU: <code>${r.sku}</code>`];
+  lines.push("");
+  lines.push("<b>Данные карточки:</b>");
   const box = r.boxNumber || r.eanBoxNumber;
-  if (box) metaLine.push(`Коробка: <b>#${escHtml(box)}</b>`);
   const price = r.priceFormatted && r.priceFormatted !== "—" ? r.priceFormatted : r.eanEurPrice || r.eanWholesaleUsd;
-  if (price) metaLine.push(`Цена: <b>${escHtml(price)}</b>`);
-  lines.push(metaLine.join(" | "));
+  lines.push(
+    `• Номер SKU: <code>${r.sku}</code>${box ? ` · Коробка: <b>#${escHtml(box)}</b>` : ""}${price ? ` · Цена: <b>${escHtml(price)}</b>` : ""}`
+  );
 
   if (r.series || r.license) {
     const showLic = r.license && r.license.toLowerCase() !== (r.series || "").toLowerCase();
     lines.push(
-      `Серия: ${escHtml(r.series || "—")}${showLic ? ` (${escHtml(r.license)}${r.sublicense ? " / " + escHtml(r.sublicense) : ""})` : ""}`
+      `• Серия: <b>${escHtml(r.series || "—")}</b>${showLic ? ` (${escHtml(r.license)}${r.sublicense ? " / " + escHtml(r.sublicense) : ""})` : ""}`
     );
   }
 
   if (r.isLimited || r.loyaltyExclusiveFlag || r.loyaltyExclusivePieceCount) {
     const flagStr = (r.loyaltyExclusiveFlag || r.flag || "LIMITED").toUpperCase();
-    const pcsStr = r.loyaltyExclusivePieceCount ? ` — ${r.loyaltyExclusivePieceCount.toLocaleString("ru-RU")} шт.` : "";
-    lines.push(`Лимитка: <b>${escHtml(flagStr)}${pcsStr}</b>`);
+    const pcsStr = r.loyaltyExclusivePieceCount ? ` — тираж ${r.loyaltyExclusivePieceCount.toLocaleString("ru-RU")} шт.` : "";
+    lines.push(`• Лимитка: <b>${escHtml(flagStr)}${pcsStr}</b>`);
   }
 
   if (r.exclusivity || r.retailerName) {
-    lines.push(`Эксклюзив: ${escHtml(r.exclusivity || r.retailerName)}`);
+    lines.push(`• Эксклюзив: ${escHtml(r.exclusivity || r.retailerName)}`);
   }
 
   if (r.dropInfo || r.preSaleDate) {
-    lines.push(`Дроп / Предзаказ: <b>${escHtml(r.dropInfo || r.preSaleDate)}</b>`);
+    lines.push(`• Дата выхода: <b>${escHtml(r.dropInfo || r.preSaleDate)}</b>`);
   }
 
   const hints = [];
@@ -1391,140 +1566,180 @@ function formatAlertCard(event) {
   if (r.eanHasGitdHint) hints.push("Glow-in-the-Dark");
   if (r.eanHasFlockedHint) hints.push("Flocked");
   if (r.hasOctane5) hints.push("Octane5");
-  if (r.figureHeight) hints.push(r.figureHeight);
-  if (hints.length > 0) lines.push(`Особенности: ${escHtml(hints.join(", "))}`);
+  if (r.figureHeight) hints.push(`высота ${r.figureHeight}`);
+  if (hints.length > 0) lines.push(`• Детали: ${escHtml(hints.join(", "))}`);
 
-  if (event.notes && event.notes.length > 0) {
-    lines.push("");
-    lines.push("<b>Что изменилось:</b>");
-    for (const n of event.notes.slice(0, 6)) {
-      lines.push(`- ${escHtml(n)}`);
-    }
-  }
-
-  // B2B / EAN details
   const b2b = [];
-  if (r.eanExactEta) b2b.push(`Релиз (ETA): <b>${escHtml(r.eanExactEta)}</b>`);
-  if (r.eanWholesaleUsd) b2b.push(`Опт США: ${escHtml(r.eanWholesaleUsd)}`);
-  if (r.eanEurPrice) b2b.push(`ЕС: ${escHtml(r.eanEurPrice)}`);
-  if (r.eanB2bCreatedDate) b2b.push(`В B2B с: ${escHtml(r.eanB2bCreatedDate)}`);
+  if (r.eanExactEta) b2b.push(`ETA ${escHtml(r.eanExactEta)}`);
+  if (r.eanWholesaleUsd) b2b.push(`опт США ${escHtml(r.eanWholesaleUsd)}`);
+  if (r.eanEurPrice) b2b.push(`ЕС ${escHtml(r.eanEurPrice)}`);
   if (b2b.length > 0) {
-    lines.push(`EAN-базы (${escHtml((r.eanSources || []).join(", "))}): ${b2b.join(" | ")}`);
+    lines.push(`• Базы EAN (${escHtml((r.eanSources || []).join(", "))}): ${b2b.join(" · ")}`);
   }
 
-  if (!r.hasPhotos && r.eanImageUrl) {
-    lines.push("<i>Прикреплено превью-фото из B2B-базы (на Funko фото ещё нет)</i>");
+  if (!r.name && r.eanName) {
+    lines.push(`<i>На Funko имя ещё скрыто — взято из ${escHtml((r.eanSources || []).join(", "))}</i>`);
   }
 
   const ean13 = r.ean13 || calcEAN13(r.sku);
   lines.push("");
-  lines.push(`Коды: <code>FU${r.sku}</code> | <code>FK${r.sku}</code> | EAN <code>${escHtml(ean13 || r.upc)}</code>`);
+  lines.push(`<b>Коды:</b> <code>FU${r.sku}</code> · <code>FK${r.sku}</code> · EAN <code>${escHtml(ean13 || r.upc)}</code>`);
 
   const links = [];
   links.push(`<a href="${escHtml(r.pdpLink || `${FUNKO_ORIGIN}/${r.sku}.html`)}">${r.wentLiveFrom404 ? "Страница на Funko" : "Страница 404"}</a>`);
   links.push(`<a href="${FUNKO_ORIGIN}/on/demandware.store/${SITE_PATH}/Product-Variation?pid=${r.sku}">JSON</a>`);
-  if (r.images && r.images.length > 1) {
-    r.images.slice(0, 4).forEach((u, idx) => {
-      links.push(`<a href="${escHtml(u)}">Фото ${idx + 1}</a>`);
-    });
+  if (r.images && r.images.length > 0) {
+    r.images.slice(0, 4).forEach((u, idx) => links.push(`<a href="${escHtml(u)}">Фото ${idx + 1}</a>`));
   }
   if (r.eanLinks?.heo) links.push(`<a href="${escHtml(r.eanLinks.heo)}">Heo</a>`);
   if (r.eanLinks?.palletfly) links.push(`<a href="${escHtml(r.eanLinks.palletfly)}">Palletfly</a>`);
-  if (r.eanLinks?.elbenwald) links.push(`<a href="${escHtml(r.eanLinks.elbenwald)}">Elbenwald</a>`);
-  lines.push(`Ссылки: ${links.join(" | ")}`);
+  lines.push(`<b>Ссылки:</b> ${links.join(" · ")}`);
 
-  const imgToAttach = r.hasPhotos ? r.images[0] : r.eanImageUrl || "";
-  return { caption: lines.join("\n"), imgUrl: imgToAttach };
+  const newImgs = Array.isArray(event.newImages) && event.newImages.length > 0 ? event.newImages : [];
+  const imgUrls =
+    newImgs.length > 0
+      ? newImgs.slice(0, 10)
+      : r.hasPhotos && Array.isArray(r.images) && r.images.length > 0
+      ? [r.images[0]]
+      : r.eanImageUrl
+      ? [r.eanImageUrl]
+      : [];
+
+  return { caption: lines.join("\n"), imgUrls };
 }
 
-function formatPlainStubsDigest(plainStubs) {
-  if (plainStubs.length === 0) return "";
-  // Group bare 404 stubs by series for ultra-clean reading
-  const bySeries = new Map();
-  for (const r of plainStubs) {
-    const ser = normCleanText(r.series) || "Без названия серии";
-    if (!bySeries.has(ser)) bySeries.set(ser, []);
-    bySeries.get(ser).push(r.sku);
-  }
-
+export function formatBoxOnlySummary(boxUpdates) {
+  if (!Array.isArray(boxUpdates) || boxUpdates.length === 0) return "";
+  const sorted = [...boxUpdates].sort((a, b) => b.sku - a.sku);
   const lines = [];
-  lines.push(`<b>НОВЫЕ ПУСТЫЕ 404-ЗАГЛУШКИ (ТОЛЬКО СЕРИЯ): ${plainStubs.length} шт.</b>`);
-  lines.push("<i>Имена и фото пока не добавлены — бот пришлёт отдельную карточку при обновлении.</i>");
+  lines.push(`<b>ИЗМЕНЕНИЯ ТОЛЬКО НОМЕРА КОРОБКИ ЗА ПРОХОД (${sorted.length} шт.)</b>`);
+  lines.push("<i>У этих карточек обновился только номер коробки — собраны в один список в конце:</i>");
   lines.push("");
 
-  const sortedSeries = Array.from(bySeries.entries()).sort((a, b) => Math.max(...b[1]) - Math.max(...a[1]));
-  for (const [ser, skus] of sortedSeries.slice(0, 40)) {
-    skus.sort((a, b) => a - b);
-    const skuText =
-      skus.length <= 6
-        ? skus.map((s) => `<code>${s}</code>`).join(", ")
-        : `<code>${skus[0]}</code>–<code>${skus[skus.length - 1]}</code> (${skus.length} шт.)`;
-    lines.push(`- <b>${escHtml(ser)}:</b> ${skuText}`);
+  for (const b of sorted.slice(0, 70)) {
+    const label = b.name || (b.series ? `${b.series}` : `SKU ${b.sku}`);
+    lines.push(
+      `• <code>${b.sku}</code> <b>${escHtml(label)}</b>: ${escHtml(b.before || "пусто")} -&gt; <b>${escHtml(b.after)}</b> (<a href="${FUNKO_ORIGIN}/${b.sku}.html">404</a>)`
+    );
   }
-  if (sortedSeries.length > 40) {
-    lines.push(`... и ещё ${sortedSeries.length - 40} серий`);
+  if (sorted.length > 70) {
+    lines.push(`<i>... и ещё ${sorted.length - 70} шт. (полный список доступен в HTML-сводке /day)</i>`);
   }
   return lines.join("\n");
 }
 
 function formatOverflowDigest(overflowEvents) {
-  if (overflowEvents.length === 0) return "";
+  if (!Array.isArray(overflowEvents) || overflowEvents.length === 0) return "";
   const lines = [];
-  lines.push(`<b>ЕЩЁ ОБНОВЛЕНИЙ В ЭТОМ ЗАПУСКЕ: ${overflowEvents.length} шт.</b>`);
+  lines.push(`<b>ДОПОЛНИТЕЛЬНЫЕ ОБНОВЛЕНИЯ ЗА ПРОХОД (${overflowEvents.length} шт.)</b>`);
   lines.push("");
-  for (const ev of overflowEvents.slice(0, 45)) {
+  for (const ev of overflowEvents.slice(0, 50)) {
     const r = ev.rec;
     const label = r.name || r.eanName || r.series || `SKU ${r.sku}`;
-    const note = ev.notes?.[0] ? ` (${ev.notes[0]})` : "";
-    lines.push(`- <code>${r.sku}</code> <b>${escHtml(label)}</b>${escHtml(note)}`);
+    const note = ev.notes?.[0] ? ` — ${ev.notes[0]}` : "";
+    lines.push(`• <code>${r.sku}</code> <b>${escHtml(label)}</b>${escHtml(note)}`);
   }
-  if (overflowEvents.length > 45) {
-    lines.push(`... и ещё ${overflowEvents.length - 45} шт.`);
-  }
+  if (overflowEvents.length > 50) lines.push(`<i>... и ещё ${overflowEvents.length - 50} шт.</i>`);
   return lines.join("\n");
 }
 
-// ===================== MAIN RUNNER =====================
-async function main() {
-  console.log(`[START] Funko Auto-Scanner | ${formatKztTime()} | Range ${RANGE_START}-${RANGE_END} | Workers=${WORKER_COUNT} | BaseStep=${BASE_STAGGER_SEC}s`);
+// ===================== DISJOINT 11-WORKER PLANNER (ZERO OVERLAP!) =====================
+export function buildDisjoint11WorkerPlan(itemsMap, sitemapSet, rangeStart, rangeEnd, totalRangeShards = 10) {
+  const assigned = new Set();
 
-  if (TEST_TELEGRAM_ONLY) {
-    if (!TG_BOT_TOKEN || !TG_CHAT_ID) {
-      console.error("[ERROR] TG_BOT_TOKEN or TG_CHAT_ID is empty! Add them in Repository Settings -> Secrets and variables -> Actions.");
-      process.exit(1);
+  // Shard 11: Imminent-photo watcher — ALL tracked 404 items that ALREADY HAVE A NAME (Funko name first, then EAN name) and NO Funko photos yet!
+  const funkoNamedNoPhoto = [];
+  const eanNamedNoPhoto = [];
+
+  for (const r of itemsMap.values()) {
+    if (!isDb404Kind(r.kind) || r.online || r.kind === "went_live" || r.hasPhotos) continue;
+    if (normCleanText(r.name)) {
+      funkoNamedNoPhoto.push(r.sku);
+    } else if (normCleanText(r.eanName)) {
+      eanNamedNoPhoto.push(r.sku);
     }
-    await sendTelegramText(
-      `<b>Тест связи успешен</b>\n\nСервер GitHub Actions подключён к твоему Telegram.\nВремя сервера: ${escHtml(formatKztTime())}\nРасписание: 05:00, 12:30 и 22:00 по Казахстану (UTC+5)\nДиапазон: ${RANGE_START}–${RANGE_END} + 5 EAN-баз.`
-    );
-    console.log("[DONE] Test Telegram message sent.");
-    return;
+  }
+  funkoNamedNoPhoto.sort((a, b) => b - a);
+  eanNamedNoPhoto.sort((a, b) => b - a);
+
+  const shard11Skus = [...funkoNamedNoPhoto, ...eanNamedNoPhoto];
+  for (const sku of shard11Skus) assigned.add(sku);
+
+  // Remaining candidates in [rangeStart..rangeEnd] — strictly excluding all Shard 11 SKUs, live sitemap SKUs (unless tracked 404), and already_live
+  const remaining = [];
+  for (let sku = rangeEnd; sku >= rangeStart; sku--) {
+    if (assigned.has(sku)) continue;
+    const prev = itemsMap.get(sku);
+    const wasTracked404 = Boolean(prev && isDb404Kind(prev.kind) && !prev.online);
+    if (sitemapSet.has(sku) && !wasTracked404) continue;
+    if (prev && prev.kind === "already_live") continue;
+    remaining.push(sku);
+    assigned.add(sku);
   }
 
-  const { itemsMap, eanDict, hasPriorBaseline } = loadState();
-  const prevHistoryEvents = loadHistoryEvents();
-  const isInitialBaseline = !hasPriorBaseline;
+  // Divide remaining candidates EQUALLY across Shards 1..10
+  const shards = {};
+  const totalRem = remaining.length;
+  const baseChunk = Math.floor(totalRem / totalRangeShards);
+  const extra = totalRem % totalRangeShards;
+  let offset = 0;
 
-  await refreshRecipients(true);
+  for (let s = 1; s <= totalRangeShards; s++) {
+    const size = baseChunk + (s <= extra ? 1 : 0);
+    const slice = remaining.slice(offset, offset + size);
+    offset += size;
 
-  // Immediate Start notification to all active subscribers
-  if (TG_BOT_TOKEN && activeRecipients.size > 0) {
-    await sendTelegramText(
-      [
-        `<b>ЗАПУСК ПРОВЕРКИ FUNKO (${RANGE_START}–${RANGE_END})</b>`,
-        `Старт: ${escHtml(formatKztTime())}`,
-        `В базе сейчас: <b>${itemsMap.size}</b> SKU | Источники: Funko.com + ${SKIP_EAN ? "без EAN-баз" : "5 EAN-баз"}`,
-        "Новые сливы, фото и изменения будут приходить сразу по мере нахождения."
-      ].join("\n"),
-      true
-    );
+    const hi = slice.length > 0 ? slice[0] : 0;
+    const lo = slice.length > 0 ? slice[slice.length - 1] : 0;
+
+    // Inside this shard's exclusive slice, put tracked 404_extra_data / limited items without photos first
+    const hotInSlice = [];
+    const restInSlice = [];
+    for (const sku of slice) {
+      const prev = itemsMap.get(sku);
+      if (prev && isDb404Kind(prev.kind) && !prev.hasPhotos && (prev.kind === "404_extra_data" || prev.isLimited)) {
+        hotInSlice.push(sku);
+      } else {
+        restInSlice.push(sku);
+      }
+    }
+
+    shards[String(s)] = {
+      id: s,
+      role: "range_shard",
+      label: slice.length > 0 ? `Поток ${s}/${totalRangeShards} (${lo}–${hi}, ${slice.length} шт.)` : `Поток ${s}/${totalRangeShards} (пусто)`,
+      rangeSpan: [lo, hi],
+      skus: [...hotInSlice, ...restInSlice]
+    };
   }
 
-  const alertsMap = new Map(); // sku -> highest-priority event (for run stats)
-  const plainStubsFound = [];
+  const hotShardId = String(totalRangeShards + 1);
+  shards[hotShardId] = {
+    id: totalRangeShards + 1,
+    role: "imminent_photos",
+    label: `Поток ${hotShardId} — Ожидание фото для карточек с именем (Funko: ${funkoNamedNoPhoto.length}, EAN: ${eanNamedNoPhoto.length}, всего ${shard11Skus.length} шт.)`,
+    funkoNamedCount: funkoNamedNoPhoto.length,
+    eanNamedCount: eanNamedNoPhoto.length,
+    skus: shard11Skus
+  };
 
-  // Real-time non-blocking Telegram delivery queue: sends each SKU change immediately without waiting for scan end!
-  const liveTgQueue = [];
+  return {
+    createdAt: new Date().toISOString(),
+    range: [rangeStart, rangeEnd],
+    totalRangeShards,
+    hotShardId: Number(hotShardId),
+    totalAssignedSkus: assigned.size,
+    shards
+  };
+}
+
+// ===================== LIVE ALERT STREAMER ENGINE =====================
+function createLiveAlertManager(isInitialBaseline) {
+  const alertsMap = new Map();
+  const historyEvents = [];
+  const boxOnlyUpdates = [];
   const overflowAlerts = [];
+  const liveTgQueue = [];
   const sentNotesBySku = new Map();
   let liveSentCount = 0;
   let tgDrainingPromise = null;
@@ -1534,21 +1749,23 @@ async function main() {
     got_photos: 95,
     went_live: 90,
     limited_update: 85,
+    new_series_figure: 80,
     field_update: 75,
     ean_unlocked: 65,
-    new_extra_data: 55
+    new_extra_data: 60,
+    new_figure_in_series: 55
   };
 
-  function kickTelegramDrain() {
+  function kickDrain() {
     if (tgDrainingPromise || isInitialBaseline) return;
-    if (!DRY_RUN && (!TG_BOT_TOKEN || !TG_CHAT_ID)) return;
+    if (!DRY_RUN && (!TG_BOT_TOKEN || activeRecipients.size === 0)) return;
     tgDrainingPromise = (async () => {
       while (liveTgQueue.length > 0) {
         const ev = liveTgQueue.shift();
         try {
-          const { caption, imgUrl } = formatAlertCard(ev);
-          if (imgUrl) {
-            await sendTelegramPhotoCard(imgUrl, caption);
+          const { caption, imgUrls } = formatAlertCard(ev);
+          if (imgUrls.length > 0) {
+            await sendTelegramImagesPost(imgUrls, caption);
           } else {
             await sendTelegramText(caption, true);
           }
@@ -1560,22 +1777,45 @@ async function main() {
     })();
   }
 
-  async function drainTelegramQueue() {
+  async function drain() {
     while (liveTgQueue.length > 0 || tgDrainingPromise) {
-      kickTelegramDrain();
+      kickDrain();
       if (tgDrainingPromise) await tgDrainingPromise;
     }
   }
 
-  function registerAlert(sku, type, rec, notes) {
+  function recordBoxOnlyChange(sku, rec, diffObj) {
+    if (isInitialBaseline) return;
+    const item = {
+      sku,
+      name: rec.name || rec.eanName || "",
+      series: rec.series || "",
+      before: diffObj.before || "пусто",
+      after: diffObj.after || `#${rec.boxNumber}`,
+      summary: diffObj.summary
+    };
+    boxOnlyUpdates.push(item);
+    const histEntry = buildHistoryEntry(sku, "box_only_update", rec, [diffObj.summary], [diffObj], [], false);
+    historyEvents.push(histEntry);
+    pushLiveEventToWorker(histEntry);
+  }
+
+  function registerAlert(sku, type, rec, notes, changes = [], newImages = [], isNewSeries = false) {
     const cleanNotes = Array.isArray(notes) ? notes.filter(Boolean) : [];
     const prev = alertsMap.get(sku);
     if (!prev) {
-      alertsMap.set(sku, { type, rec, notes: [...cleanNotes] });
+      alertsMap.set(sku, { type, rec, notes: [...cleanNotes], changes: [...changes], newImages: [...newImages], isNewSeries });
     } else {
       const mergedNotes = Array.from(new Set([...prev.notes, ...cleanNotes]));
       const bestType = (PRIORITY[type] || 0) > (PRIORITY[prev.type] || 0) ? type : prev.type;
-      alertsMap.set(sku, { type: bestType, rec, notes: mergedNotes });
+      alertsMap.set(sku, {
+        type: bestType,
+        rec,
+        notes: mergedNotes,
+        changes: [...prev.changes, ...changes],
+        newImages: Array.from(new Set([...prev.newImages, ...newImages])),
+        isNewSeries: prev.isNewSeries || isNewSeries
+      });
     }
 
     if (isInitialBaseline) return;
@@ -1589,6 +1829,7 @@ async function main() {
     if (freshNotes.length === 0) return;
     for (const n of freshNotes) alreadySent.add(n);
 
+    const freshChanges = changes.filter((c) => freshNotes.includes(c.summary));
     const recSnap = {
       ...rec,
       images: Array.isArray(rec.images) ? [...rec.images] : [],
@@ -1596,120 +1837,47 @@ async function main() {
       eanLinks: rec.eanLinks ? { ...rec.eanLinks } : {}
     };
 
-    // Push to Cloudflare Worker KV immediately so /day, /week, /photos see it within 1 second (no waiting for git push!)
-    pushLiveEventToWorker(sku, type, recSnap, freshNotes);
+    const histEntry = buildHistoryEntry(sku, type, recSnap, freshNotes, freshChanges, newImages, isNewSeries);
+    historyEvents.push(histEntry);
+    pushLiveEventToWorker(histEntry);
 
+    const evObj = { type, rec: recSnap, notes: freshNotes, changes: freshChanges, newImages: [...newImages], isNewSeries };
     if (liveSentCount < MAX_INDIVIDUAL_ALERTS) {
       liveSentCount++;
-      liveTgQueue.push({ type, rec: recSnap, notes: freshNotes });
-      kickTelegramDrain();
+      liveTgQueue.push(evObj);
+      kickDrain();
     } else {
-      overflowAlerts.push({ type, rec: recSnap, notes: freshNotes });
+      overflowAlerts.push(evObj);
     }
   }
 
-  // ---------- STAGE 1: Bulk External EAN Databases (Palletfly, Heo, KnihyDobrovsky, IBS) ----------
-  const eanStats = { pf: 0, heo: 0, ew: 0, kd: 0, ibs: 0 };
-  if (!SKIP_EAN) {
-    console.log("[STAGE 1] Polling bulk external EAN databases (Palletfly, Heo, KnihyDobrovsky, IBS)...");
-    const [pf, heo, kd, ibs] = await Promise.all([
-      fetchPalletfly(eanDict, isInitialBaseline),
-      fetchHeo(eanDict, isInitialBaseline),
-      fetchKnihyDobrovsky(eanDict),
-      fetchIbsAlgolia(eanDict)
-    ]);
-    eanStats.pf = pf;
-    eanStats.heo = heo;
-    eanStats.kd = kd;
-    eanStats.ibs = ibs;
-    console.log(`[STAGE 1] Done: Palletfly=${pf}, Heo=${heo}, KnihyDobrovsky=${kd}, IBS=${ibs}, DictSize=${eanDict.size}`);
-
-    // Apply fresh EAN dict to existing DB 404 items to detect newly decoded names/photos/ETA
-    for (const r of itemsMap.values()) {
-      if (!isDb404Kind(r.kind) || r.kind === "went_live") continue;
-      const upc = r.upc || calcUPC(r.sku);
-      const entry = upc ? eanDict.get(upc) : null;
-      if (!entry) continue;
-      const res = applyEanEntryToRecord(r, entry);
-      if (res.changed && !isInitialBaseline) {
-        registerAlert(r.sku, "ean_unlocked", r, res.notes);
-      }
-    }
-  }
-
-  // ---------- STAGE 2: Funko.com Full Scan (RANGE_START..RANGE_END) ----------
-  const sitemapSet = await fetchSitemapLiveSet();
-
-  // Build full coverage queue [RANGE_START..RANGE_END] ordered by leak-hunting priority:
-  // Tier 1: Hot tracked 404s without Funko photos (404_extra_data, Limited, EAN-decoded) + B2B EAN SKUs
-  // Tier 2: Active release zone 96500..102500 (newest first -> catches brand-new waves quickly)
-  // Tier 3: Older archive 91000..96499 (newest first) + far-future headroom 102501..103000
-  const tier1Hot = [];
-  const tier2Fresh = [];
-  const tier3Archive = [];
-  const tier3Future = [];
-  const inQueue = new Set();
-
-  const canScanSku = (sku) => {
-    if (sku < RANGE_START || sku > RANGE_END) return false;
-    if (inQueue.has(sku)) return false;
-    const prev = itemsMap.get(sku);
-    const wasTracked404 = Boolean(prev && isDb404Kind(prev.kind) && !prev.online);
-    if (sitemapSet.has(sku) && !wasTracked404) return false;
-    if (prev && prev.kind === "already_live") return false;
-    return true;
+  return {
+    alertsMap,
+    historyEvents,
+    boxOnlyUpdates,
+    overflowAlerts,
+    registerAlert,
+    recordBoxOnlyChange,
+    drain,
+    getLiveSentCount: () => liveSentCount
   };
+}
 
-  // Tier 1a: Any SKU present in the 5 B2B EAN databases within range (highest likelihood of imminent glams)
-  const b2bSkus = [];
-  for (const upc of eanDict.keys()) {
-    const sku = upcToFunkoSku(upc);
-    if (sku && canScanSku(sku)) {
-      b2bSkus.push(sku);
-      inQueue.add(sku);
-    }
-  }
-  b2bSkus.sort((a, b) => b - a);
-  tier1Hot.push(...b2bSkus);
-
-  // Tier 1b: Tracked 404 + Data / Limited / EAN-decoded items without Funko photos yet
-  const hotTracked = [];
-  for (let sku = RANGE_END; sku >= RANGE_START; sku--) {
-    if (!canScanSku(sku)) continue;
-    const prev = itemsMap.get(sku);
-    if (prev && isDb404Kind(prev.kind) && !prev.hasPhotos && (prev.kind === "404_extra_data" || prev.isLimited || prev.eanDecoded)) {
-      hotTracked.push(sku);
-      inQueue.add(sku);
-    }
-  }
-  tier1Hot.push(...hotTracked);
-
-  // Tier 2 & Tier 3: All remaining SKUs across the entire [RANGE_START..RANGE_END]
-  const freshLo = Math.max(RANGE_START, 96500);
-  const freshHi = Math.min(RANGE_END, 102500);
-  for (let sku = freshHi; sku >= freshLo; sku--) {
-    if (!canScanSku(sku)) continue;
-    tier2Fresh.push(sku);
-    inQueue.add(sku);
-  }
-  for (let sku = Math.min(RANGE_END, freshLo - 1); sku >= RANGE_START; sku--) {
-    if (!canScanSku(sku)) continue;
-    tier3Archive.push(sku);
-    inQueue.add(sku);
-  }
-  for (let sku = Math.max(RANGE_START, freshHi + 1); sku <= RANGE_END; sku++) {
-    if (!canScanSku(sku)) continue;
-    tier3Future.push(sku);
-    inQueue.add(sku);
-  }
-
-  const queue = [...tier1Hot, ...tier2Fresh, ...tier3Archive, ...tier3Future];
-  console.log(
-    `[STAGE 2] Prioritized Funko queue: ${queue.length} SKUs (Tier1 hot=${tier1Hot.length}, Tier2 96500-102500=${tier2Fresh.length}, Tier3 archive=${tier3Archive.length}, future=${tier3Future.length}; sitemap skipped ${sitemapSet.size})`
-  );
+// ===================== CORE FUNKO SCAN LOOP (USED BY SHARD & SINGLE) =====================
+async function scanAssignedSkus({
+  skuList,
+  itemsMap,
+  eanDict,
+  sitemapSet,
+  knownSeriesSet,
+  isInitialBaseline,
+  alertMgr,
+  onPeriodicCheckpoint
+}) {
+  const queue = [...skuList];
+  const updatedItemsMap = new Map();
 
   let currentStaggerSec = BASE_STAGGER_SEC;
-  let warmedUp = true;
   let nextLaunchSlot = Date.now();
   let cooldownPromise = null;
   let consecutiveCooldowns = 0;
@@ -1719,11 +1887,26 @@ async function main() {
   let total429s = 0;
   let abortedBy403 = false;
   let stoppedByDeadline = false;
+  let signalStopRequested = false;
+
+  const onStopSignal = (sig) => {
+    if (signalStopRequested) return;
+    signalStopRequested = true;
+    console.log(`[SIGNAL] Received ${sig} — saving shard checkpoint before exit...`);
+    if (onPeriodicCheckpoint) {
+      try {
+        onPeriodicCheckpoint(`signal_${sig}`, updatedItemsMap, { scannedCount, total429s, abortedBy403, stoppedByDeadline });
+      } catch (_) {}
+    }
+    process.exit(0);
+  };
+  process.on("SIGINT", () => onStopSignal("SIGINT"));
+  process.on("SIGTERM", () => onStopSignal("SIGTERM"));
 
   async function acquireSlot() {
     const now = Date.now();
     const waitMs = Math.max(0, nextLaunchSlot - now);
-    const stepMs = Math.round(currentStaggerSec * 1000) + Math.floor(Math.random() * 20);
+    const stepMs = Math.round(currentStaggerSec * 1000) + Math.floor(Math.random() * 25);
     nextLaunchSlot = Math.max(now, nextLaunchSlot) + stepMs;
     if (waitMs > 0) await sleep(waitMs);
   }
@@ -1740,14 +1923,12 @@ async function main() {
       consecutive403++;
       if (consecutive403 >= 6) {
         abortedBy403 = true;
-        console.error("[FUNKO] Repeated HTTP 403 from Cloudflare — stopping Funko scan cleanly.");
+        console.error("[FUNKO] Repeated HTTP 403 — stopping shard cleanly.");
         return;
       }
     } else {
       total429s++;
-      warmedUp = true;
-      // Gently step up to ride cleanly below Funko's ~33-35 SKU/min datacenter ceiling without repeated 429 pauses
-      currentStaggerSec = Math.min(2.25, +(currentStaggerSec * 1.12 + 0.08).toFixed(2));
+      currentStaggerSec = Math.min(2.4, +(currentStaggerSec * 1.12 + 0.08).toFixed(2));
     }
 
     const parsedRetry = parseInt(retryAfterStr, 10);
@@ -1757,10 +1938,10 @@ async function main() {
         : !Number.isNaN(parsedRetry) && parsedRetry > 0
         ? Math.min(90, Math.max(12, parsedRetry))
         : consecutiveCooldowns === 1
-        ? 20
+        ? 18
         : consecutiveCooldowns === 2
-        ? 40
-        : 65;
+        ? 35
+        : 60;
 
     console.log(`[BACKOFF] HTTP ${status} -> waiting ${waitSec}s (step=${currentStaggerSec.toFixed(2)}s)`);
     cooldownPromise = (async () => {
@@ -1773,107 +1954,8 @@ async function main() {
 
   let lastLogAt = Date.now();
   let lastCheckpointAt = Date.now();
-  let signalStopRequested = false;
-
-  function buildCurrentHistoryEntries() {
-    if (isInitialBaseline) return [];
-    const nowIso = new Date().toISOString();
-    const entries = [];
-    for (const [sku, ev] of alertsMap.entries()) {
-      const r = ev.rec;
-      entries.push({
-        ts: nowIso,
-        sku,
-        type: ev.type,
-        title: r.name || r.eanName || r.series || `SKU ${sku}`,
-        name: r.name || "",
-        eanName: r.eanName || "",
-        boxNumber: r.boxNumber || r.eanBoxNumber || "",
-        price: r.priceFormatted && r.priceFormatted !== "—" ? r.priceFormatted : r.eanEurPrice || r.eanWholesaleUsd || "",
-        series: r.series || "",
-        license: r.license || "",
-        isLimited: Boolean(r.isLimited),
-        pieceCount: r.loyaltyExclusivePieceCount || null,
-        notes: ev.notes || [],
-        imgUrl: r.hasPhotos ? r.images[0] : r.eanImageUrl || "",
-        photoCount: r.photoCount || 0,
-        eanSources: r.eanSources || [],
-        eanEta: r.eanExactEta || "",
-        pdpLink: r.pdpLink || `${FUNKO_ORIGIN}/${sku}.html`
-      });
-    }
-    for (const r of plainStubsFound) {
-      entries.push({
-        ts: nowIso,
-        sku: r.sku,
-        type: "new_plain_stub",
-        title: r.series || `SKU ${r.sku}`,
-        series: r.series || "",
-        notes: ["Новая пустая 404-заглушка (только серия)"]
-      });
-    }
-    return entries;
-  }
-
-  function flushCheckpointToDisk(reason = "checkpoint") {
-    if (DRY_RUN) return;
-    let cDb404 = 0, cPhotos = 0, cExtra = 0, cPlain = 0, cLim = 0, cEan = 0;
-    for (const r of itemsMap.values()) {
-      if (!isDb404Kind(r.kind)) continue;
-      cDb404++;
-      if (r.kind === "404_leak_photo") cPhotos++;
-      else if (r.kind === "404_extra_data") cExtra++;
-      else if (r.kind === "404_plain") cPlain++;
-      if (r.isLimited) cLim++;
-      if (r.eanDecoded) cEan++;
-    }
-    const snapSummary = {
-      finishedAt: new Date().toISOString(),
-      finishedAtKzt: formatKztTime(),
-      durationMin: Math.max(1, Math.round((Date.now() - RUN_STARTED_AT) / 60000)),
-      partialReason: reason,
-      isInitialBaseline,
-      range: [RANGE_START, RANGE_END],
-      scannedFunkoSkus: scannedCount,
-      total429s,
-      abortedBy403,
-      stoppedByDeadline,
-      eanStats,
-      dbTotals: {
-        db404: cDb404,
-        withPhotos: cPhotos,
-        withExtra: cExtra,
-        plainOnly: cPlain,
-        limitedCount: cLim,
-        eanDecodedCount: cEan,
-        eanDictSize: eanDict.size
-      },
-      alertsSentCount: alertsMap.size,
-      newPlainStubsCount: plainStubsFound.length
-    };
-    saveState(itemsMap, eanDict, snapSummary);
-    if (!isInitialBaseline) {
-      saveHistoryEvents(prevHistoryEvents, buildCurrentHistoryEntries());
-    } else if (!fs.existsSync(HISTORY_FILE)) {
-      saveHistoryEvents([], []);
-    }
-  }
-
-  const onStopSignal = (sig) => {
-    if (signalStopRequested) return;
-    signalStopRequested = true;
-    console.log(`[SIGNAL] Received ${sig} — flushing database & history checkpoint to disk before exit...`);
-    try {
-      flushCheckpointToDisk(`signal_${sig}`);
-    } catch (e) {
-      console.error("[SIGNAL] Checkpoint flush failed:", e.message);
-    }
-    process.exit(0);
-  };
-  process.on("SIGINT", () => onStopSignal("SIGINT"));
-  process.on("SIGTERM", () => onStopSignal("SIGTERM"));
-
   const skuRetries = new Map();
+
   async function worker() {
     while (!abortedBy403 && !stoppedByDeadline && !signalStopRequested) {
       if (Date.now() >= DEADLINE_MS) {
@@ -1881,14 +1963,14 @@ async function main() {
         break;
       }
       if (cooldownPromise) await cooldownPromise;
-      if (abortedBy403 || stoppedByDeadline) break;
+      if (abortedBy403 || stoppedByDeadline || signalStopRequested) break;
 
       const sku = queue.shift();
       if (sku === undefined) break;
 
       await acquireSlot();
       if (cooldownPromise) await cooldownPromise;
-      if (abortedBy403 || stoppedByDeadline) {
+      if (abortedBy403 || stoppedByDeadline || signalStopRequested) {
         queue.unshift(sku);
         break;
       }
@@ -1919,12 +2001,7 @@ async function main() {
         consecutiveCooldowns = 0;
         consecutive403 = 0;
         cleanStreak++;
-
-        if (!warmedUp && cleanStreak >= 12) {
-          warmedUp = true;
-          currentStaggerSec = BASE_STAGGER_SEC;
-          cleanStreak = 0;
-        } else if (warmedUp && currentStaggerSec > BASE_STAGGER_SEC && cleanStreak >= 80) {
+        if (currentStaggerSec > BASE_STAGGER_SEC && cleanStreak >= 80) {
           currentStaggerSec = Math.max(BASE_STAGGER_SEC, +(currentStaggerSec * 0.94).toFixed(2));
           cleanStreak = 0;
         }
@@ -1936,29 +2013,119 @@ async function main() {
         } catch (_) {}
 
         const prevRec = itemsMap.get(sku);
-        const { rec, diffs, isNew404 } = parseSkuResponse(sku, r.status, data, sitemapSet.has(sku), prevRec, eanDict);
+        const { rec, diffs, isNew404, newlyAddedImages } = parseSkuResponse(
+          sku,
+          r.status,
+          data,
+          sitemapSet.has(sku),
+          prevRec,
+          eanDict
+        );
         itemsMap.set(sku, rec);
+        updatedItemsMap.set(sku, rec);
         scannedCount++;
 
         if (!isInitialBaseline && isDb404Kind(rec.kind)) {
-          const notes = diffs.map((d) => d.summary);
           if (rec.wentLiveFrom404) {
-            registerAlert(sku, "went_live", rec, notes.length ? notes : ["Карточка опубликована на funko.com"]);
+            const notes = diffs.length ? diffs.map((d) => d.summary) : ["Фигурка вышла в открытый доступ на funko.com"];
+            alertMgr.registerAlert(sku, "went_live", rec, notes, diffs, newlyAddedImages, false);
           } else if (isNew404) {
-            if (rec.hasPhotos) {
-              registerAlert(sku, "new_photo_leak", rec, [`Новая скрытая карточка с фото (${rec.photoCount} шт.)`]);
-            } else if (rec.isLimited) {
-              registerAlert(sku, "limited_update", rec, ["Новая скрытая лимитка"]);
-            } else if (rec.kind === "404_extra_data") {
-              registerAlert(sku, "new_extra_data", rec, ["Новая 404-карточка с данными"]);
+            // Rule 1b: ANY newly appeared 404 figure (new series OR existing series) is sent IMMEDIATELY!
+            const serKey = normalizeSeriesKey(rec.series);
+            const isBrandNewSeries = Boolean(serKey && !knownSeriesSet.has(serKey));
+            if (serKey) knownSeriesSet.add(serKey);
+
+            const newChanges = [];
+            if (isBrandNewSeries) {
+              newChanges.push({
+                field: "Новая серия",
+                before: "не встречалась в базе",
+                after: rec.series,
+                summary: `Появилась совершенно новая серия: «${rec.series}»`
+              });
             } else {
-              plainStubsFound.push(rec);
+              newChanges.push({
+                field: "Новая карточка",
+                before: "пустой номер",
+                after: rec.series ? `добавлена в серию «${rec.series}»` : `SKU ${sku}`,
+                summary: rec.series ? `Появилась новая фигурка в серии «${rec.series}»` : `Появилась новая скрытая 404-карточка SKU ${sku}`
+              });
             }
+            if (rec.name) {
+              newChanges.push({ field: "Имя", before: "не было", after: rec.name, summary: `Имя: «${rec.name}»` });
+            } else if (rec.eanName) {
+              newChanges.push({
+                field: "Имя (EAN)",
+                before: "скрыто на Funko",
+                after: rec.eanName,
+                summary: `Имя в базах EAN: «${rec.eanName}»`
+              });
+            }
+            if (rec.boxNumber) {
+              newChanges.push({
+                field: "Коробка",
+                before: "не было",
+                after: `#${rec.boxNumber}`,
+                summary: `Номер коробки: #${rec.boxNumber}`
+              });
+            }
+            if (rec.isLimited || rec.loyaltyExclusivePieceCount) {
+              const limText = rec.loyaltyExclusivePieceCount
+                ? `${(rec.loyaltyExclusiveFlag || rec.flag || "LIMITED").toUpperCase()} (${rec.loyaltyExclusivePieceCount.toLocaleString("ru-RU")} шт.)`
+                : (rec.loyaltyExclusiveFlag || rec.flag || "LIMITED").toUpperCase();
+              newChanges.push({
+                field: "Лимитка",
+                before: "обычный",
+                after: limText,
+                summary: `Лимитированный выпуск: ${limText}`
+              });
+            }
+            if (rec.hasPhotos) {
+              newChanges.push({
+                field: "Фото Funko",
+                before: "не было",
+                after: `${rec.photoCount} шт.`,
+                summary: `Сразу загружены фото: ${rec.photoCount} шт.`
+              });
+            }
+
+            const evType = rec.hasPhotos
+              ? "new_photo_leak"
+              : rec.isLimited
+              ? "limited_update"
+              : isBrandNewSeries
+              ? "new_series_figure"
+              : rec.kind === "404_extra_data"
+              ? "new_extra_data"
+              : "new_figure_in_series";
+
+            alertMgr.registerAlert(
+              sku,
+              evType,
+              rec,
+              newChanges.map((c) => c.summary),
+              newChanges,
+              newlyAddedImages,
+              isBrandNewSeries
+            );
           } else if (diffs.length > 0) {
-            const gotPhotos = diffs.some((d) => d.field === "Фото Funko");
-            const gotLimited = diffs.some((d) => d.field === "Тираж" || d.field === "Лимитка");
-            const type = gotPhotos ? "got_photos" : gotLimited ? "limited_update" : "field_update";
-            registerAlert(sku, type, rec, notes);
+            // Rule 1a: If ONLY boxNumber changed, hold for end-of-run summary instead of sending an individual post!
+            if (diffs.length === 1 && diffs[0].field === "Коробка") {
+              alertMgr.recordBoxOnlyChange(sku, rec, diffs[0]);
+            } else {
+              const gotPhotos = diffs.some((d) => d.field === "Фото Funko");
+              const gotLimited = diffs.some((d) => d.field === "Тираж" || d.field === "Статус выпуска");
+              const type = gotPhotos ? "got_photos" : gotLimited ? "limited_update" : "field_update";
+              alertMgr.registerAlert(
+                sku,
+                type,
+                rec,
+                diffs.map((d) => d.summary),
+                diffs,
+                newlyAddedImages,
+                false
+              );
+            }
           }
         }
 
@@ -1968,12 +2135,12 @@ async function main() {
           const elapsedMin = Math.max(0.1, (now - RUN_STARTED_AT) / 60000);
           const rate = Math.round(scannedCount / elapsedMin);
           console.log(
-            `[PROGRESS] Scanned ${scannedCount} (left ${queue.length}) | ${rate} SKU/min | step=${currentStaggerSec.toFixed(2)}s | 429s=${total429s} | alerts=${alertsMap.size}`
+            `[PROGRESS] Scanned ${scannedCount} (left ${queue.length}) | ${rate} SKU/min | step=${currentStaggerSec.toFixed(2)}s | 429s=${total429s} | alerts=${alertMgr.alertsMap.size} | boxOnly=${alertMgr.boxOnlyUpdates.length}`
           );
         }
-        if (!DRY_RUN && now - lastCheckpointAt >= 3 * 60 * 1000) {
+        if (!DRY_RUN && onPeriodicCheckpoint && now - lastCheckpointAt >= 2 * 60 * 1000) {
           lastCheckpointAt = now;
-          flushCheckpointToDisk("periodic_3m");
+          onPeriodicCheckpoint("periodic_2m", updatedItemsMap, { scannedCount, total429s, abortedBy403, stoppedByDeadline });
         }
       } catch (e) {
         const tries = (skuRetries.get(sku) || 0) + 1;
@@ -1982,7 +2149,7 @@ async function main() {
           queue.unshift(sku);
           await sleep(2000 * tries);
         } else {
-          console.warn(`[WARN] SKU ${sku} failed after 3 network retries: ${e?.message || e}`);
+          console.warn(`[WARN] SKU ${sku} failed after 3 retries: ${e?.message || e}`);
         }
       }
     }
@@ -1992,11 +2159,49 @@ async function main() {
   for (let w = 0; w < WORKER_COUNT; w++) workers.push(worker());
   await Promise.all(workers);
 
-  // ---------- STAGE 2.5: Elbenwald 10-digit UPC Prefix Scan on Unnamed 404 + Data ----------
-  if (!SKIP_EAN && Date.now() < DEADLINE_MS) {
-    console.log("[STAGE 2.5] Checking Elbenwald 10-digit UPC prefixes for unnamed 404 cards...");
-    eanStats.ew = await fetchElbenwaldPrefixes(eanDict, itemsMap);
-    console.log(`[STAGE 2.5] Elbenwald matched ${eanStats.ew} product(s)`);
+  return { updatedItemsMap, scannedCount, total429s, abortedBy403, stoppedByDeadline };
+}
+
+// ===================== MODE 1: PREPARE + 4 BULK EAN DBs =====================
+async function runPrepareMode() {
+  const { itemsMap, eanDict, hasPriorBaseline } = loadState();
+  const isInitialBaseline = !hasPriorBaseline;
+  await refreshRecipients(true);
+
+  const knownSeriesSet = new Set();
+  for (const r of itemsMap.values()) {
+    if (isDb404Kind(r.kind) && r.series) knownSeriesSet.add(normalizeSeriesKey(r.series));
+  }
+
+  if (TG_BOT_TOKEN && activeRecipients.size > 0) {
+    await sendTelegramText(
+      [
+        `<b>ЗАПУСК ПАРАЛЛЕЛЬНОЙ ПРОВЕРКИ FUNKO (${RANGE_START}–${RANGE_END})</b>`,
+        `Старт: ${escHtml(formatKztTime())}`,
+        `Потоки: <b>${TOTAL_RANGE_SHARDS} равных потоков</b> диапазона + <b>11-й поток</b> (карточки с именем в ожидании фото) + ${SKIP_EAN ? "без EAN-баз" : "5 баз EAN"}`,
+        `В базе сейчас: <b>${itemsMap.size}</b> SKU. Все важные изменения и фото приходят сразу.`
+      ].join("\n"),
+      true
+    );
+  }
+
+  const alertMgr = createLiveAlertManager(isInitialBaseline);
+  const eanStats = { pf: 0, heo: 0, ew: 0, kd: 0, ibs: 0 };
+
+  if (!SKIP_EAN) {
+    console.log("[PREPARE] Polling 4 bulk external EAN databases (Palletfly, Heo, KnihyDobrovsky, IBS)...");
+    const [pf, heo, kd, ibs] = await Promise.all([
+      fetchPalletfly(eanDict, isInitialBaseline),
+      fetchHeo(eanDict, isInitialBaseline),
+      fetchKnihyDobrovsky(eanDict),
+      fetchIbsAlgolia(eanDict)
+    ]);
+    eanStats.pf = pf;
+    eanStats.heo = heo;
+    eanStats.kd = kd;
+    eanStats.ibs = ibs;
+    console.log(`[PREPARE] Bulk EAN done: PF=${pf}, Heo=${heo}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
+
     for (const r of itemsMap.values()) {
       if (!isDb404Kind(r.kind) || r.kind === "went_live") continue;
       const upc = r.upc || calcUPC(r.sku);
@@ -2004,19 +2209,342 @@ async function main() {
       if (!entry) continue;
       const res = applyEanEntryToRecord(r, entry);
       if (res.changed && !isInitialBaseline) {
-        registerAlert(r.sku, "ean_unlocked", r, res.notes);
+        alertMgr.registerAlert(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
       }
     }
   }
 
-  // ---------- STAGE 3: Compute Stats & Save State ----------
-  let db404 = 0;
-  let withPhotos = 0;
-  let withExtra = 0;
-  let plainOnly = 0;
-  let limitedCount = 0;
-  let eanDecodedCount = 0;
+  const sitemapSet = await fetchSitemapLiveSet();
+  const plan = buildDisjoint11WorkerPlan(itemsMap, sitemapSet, RANGE_START, RANGE_END, TOTAL_RANGE_SHARDS);
 
+  for (const sh of Object.values(plan.shards)) {
+    console.log(`[PLAN] ${sh.label}`);
+  }
+
+  await alertMgr.drain();
+
+  const dictObj = {};
+  for (const [k, v] of eanDict.entries()) dictObj[k] = v;
+
+  fs.mkdirSync(BUNDLE_DIR, { recursive: true });
+  writeGzipJson(path.join(BUNDLE_DIR, "base-state.json.gz"), {
+    startedAtIso: new Date(RUN_STARTED_AT).toISOString(),
+    hasPriorBaseline,
+    items: Array.from(itemsMap.values()).map(compactItemForSave),
+    eanDict: dictObj,
+    sitemapSkus: Array.from(sitemapSet),
+    knownSeries: Array.from(knownSeriesSet),
+    eanStats,
+    prepareHistoryEvents: alertMgr.historyEvents,
+    prepareAlertsCount: alertMgr.alertsMap.size,
+    prepareOverflow: alertMgr.overflowAlerts
+  });
+  fs.writeFileSync(path.join(BUNDLE_DIR, "plan.json"), JSON.stringify(plan, null, 2));
+  console.log(`[PREPARE] Bundle saved to ${BUNDLE_DIR} (total disjoint SKUs=${plan.totalAssignedSkus})`);
+}
+
+// ===================== MODE 2: SHARD (1..11) =====================
+async function runShardMode() {
+  if (!SHARD_ID || SHARD_ID < 1) {
+    throw new Error(`Invalid SHARD_ID=${SHARD_ID} in shard mode`);
+  }
+  const basePath = path.join(BUNDLE_DIR, "base-state.json.gz");
+  const planPath = path.join(BUNDLE_DIR, "plan.json");
+  if (!fs.existsSync(basePath) || !fs.existsSync(planPath)) {
+    throw new Error(`Missing prepared bundle in ${BUNDLE_DIR}`);
+  }
+
+  const base = readGzipJson(basePath);
+  const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
+  const shardSpec = plan.shards[String(SHARD_ID)];
+  if (!shardSpec) {
+    throw new Error(`Shard ${SHARD_ID} not found in plan.json`);
+  }
+
+  console.log(`[SHARD ${SHARD_ID}] Starting: ${shardSpec.label}`);
+  await refreshRecipients(true);
+
+  const itemsMap = new Map();
+  for (const it of base.items || []) itemsMap.set(Number(it.sku), it);
+  const eanDict = new Map(Object.entries(base.eanDict || {}));
+  const sitemapSet = new Set(base.sitemapSkus || []);
+  const knownSeriesSet = new Set(base.knownSeries || []);
+  const isInitialBaseline = !base.hasPriorBaseline;
+
+  const alertMgr = createLiveAlertManager(isInitialBaseline);
+  let ewMatched = 0;
+  let ewPatch = {};
+
+  const saveShardArtifact = (reason, updatedItemsMap, stats) => {
+    if (DRY_RUN) return;
+    writeGzipJson(SHARD_OUT_FILE, {
+      shardId: SHARD_ID,
+      role: shardSpec.role,
+      label: shardSpec.label,
+      reason,
+      finishedAt: new Date().toISOString(),
+      scannedCount: stats.scannedCount,
+      assignedCount: shardSpec.skus.length,
+      total429s: stats.total429s,
+      abortedBy403: stats.abortedBy403,
+      stoppedByDeadline: stats.stoppedByDeadline,
+      ewMatched,
+      eanDictPatch: ewPatch,
+      updatedItems: Array.from(updatedItemsMap.values()).map(compactItemForSave),
+      historyEvents: alertMgr.historyEvents,
+      boxOnlyUpdates: alertMgr.boxOnlyUpdates,
+      overflowAlerts: alertMgr.overflowAlerts,
+      alertsCount: alertMgr.alertsMap.size
+    });
+  };
+
+  const scanRes = await scanAssignedSkus({
+    skuList: shardSpec.skus,
+    itemsMap,
+    eanDict,
+    sitemapSet,
+    knownSeriesSet,
+    isInitialBaseline,
+    alertMgr,
+    onPeriodicCheckpoint: saveShardArtifact
+  });
+
+  // Elbenwald prefix check strictly scoped to THIS shard's own assigned SKUs (zero cross-shard overlap!)
+  if (!SKIP_EAN && Date.now() < DEADLINE_MS && shardSpec.skus.length > 0) {
+    const mySkusSet = new Set(shardSpec.skus);
+    const ewRes = await fetchElbenwaldPrefixes(eanDict, itemsMap, mySkusSet);
+    ewMatched = ewRes.matched;
+    ewPatch = ewRes.patchObj;
+    if (ewMatched > 0) {
+      for (const sku of mySkusSet) {
+        const r = itemsMap.get(sku);
+        if (!r || !isDb404Kind(r.kind) || r.kind === "went_live") continue;
+        const upc = r.upc || calcUPC(sku);
+        const entry = upc ? eanDict.get(upc) : null;
+        if (!entry) continue;
+        const res = applyEanEntryToRecord(r, entry);
+        if (res.changed) {
+          scanRes.updatedItemsMap.set(sku, r);
+          if (!isInitialBaseline) {
+            alertMgr.registerAlert(sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
+          }
+        }
+      }
+    }
+  }
+
+  await alertMgr.drain();
+  saveShardArtifact("completed", scanRes.updatedItemsMap, scanRes);
+  console.log(
+    `[SHARD ${SHARD_ID}] Finished: scanned=${scanRes.scannedCount}/${shardSpec.skus.length}, alerts=${alertMgr.alertsMap.size}, boxOnly=${alertMgr.boxOnlyUpdates.length}, 429s=${scanRes.total429s}`
+  );
+}
+
+// ===================== MODE 3: MERGE + FINAL REPORT =====================
+async function runMergeMode() {
+  const basePath = path.join(BUNDLE_DIR, "base-state.json.gz");
+  if (!fs.existsSync(basePath)) {
+    throw new Error(`Missing base-state.json.gz in ${BUNDLE_DIR}`);
+  }
+
+  const base = readGzipJson(basePath);
+  const prevHistoryEvents = loadHistoryEvents();
+  await refreshRecipients(true);
+
+  const itemsMap = new Map();
+  for (const it of base.items || []) itemsMap.set(Number(it.sku), it);
+  const eanDict = new Map(Object.entries(base.eanDict || {}));
+
+  const shardFiles = findFilesRecursive(SHARDS_DIR, (name) => /^shard-\d+\.json\.gz$/i.test(name)).sort();
+  console.log(`[MERGE] Found ${shardFiles.length} shard result file(s)`);
+
+  let totalScanned = 0;
+  let total429s = 0;
+  let any403 = false;
+  let anyDeadline = false;
+  let totalEw = 0;
+  let totalAlerts = base.prepareAlertsCount || 0;
+  const allNewHistory = [...(base.prepareHistoryEvents || [])];
+  const allBoxOnly = [];
+  const allOverflow = [...(base.prepareOverflow || [])];
+  const completedShardIds = [];
+
+  for (const file of shardFiles) {
+    try {
+      const sh = readGzipJson(file);
+      completedShardIds.push(sh.shardId);
+      totalScanned += sh.scannedCount || 0;
+      total429s += sh.total429s || 0;
+      if (sh.abortedBy403) any403 = true;
+      if (sh.stoppedByDeadline) anyDeadline = true;
+      totalEw += sh.ewMatched || 0;
+      totalAlerts += sh.alertsCount || 0;
+
+      if (sh.eanDictPatch && typeof sh.eanDictPatch === "object") {
+        for (const [upc, patch] of Object.entries(sh.eanDictPatch)) {
+          mergeEanDictEntry(eanDict, upc, patch);
+        }
+      }
+      for (const item of sh.updatedItems || []) {
+        itemsMap.set(Number(item.sku), item);
+      }
+      if (Array.isArray(sh.historyEvents)) allNewHistory.push(...sh.historyEvents);
+      if (Array.isArray(sh.boxOnlyUpdates)) allBoxOnly.push(...sh.boxOnlyUpdates);
+      if (Array.isArray(sh.overflowAlerts)) allOverflow.push(...sh.overflowAlerts);
+    } catch (e) {
+      console.error(`[MERGE] Failed reading ${file}:`, e.message);
+    }
+  }
+
+  let db404 = 0, withPhotos = 0, withExtra = 0, plainOnly = 0, limitedCount = 0, eanDecodedCount = 0;
+  for (const r of itemsMap.values()) {
+    if (!isDb404Kind(r.kind)) continue;
+    db404++;
+    if (r.kind === "404_leak_photo") withPhotos++;
+    else if (r.kind === "404_extra_data") withExtra++;
+    else if (r.kind === "404_plain") plainOnly++;
+    if (r.isLimited) limitedCount++;
+    if (r.eanDecoded) eanDecodedCount++;
+  }
+
+  const startedMs = Date.parse(base.startedAtIso || "") || RUN_STARTED_AT;
+  const durationMin = Math.max(1, Math.round((Date.now() - startedMs) / 60000));
+  const eanStats = { ...(base.eanStats || {}), ew: totalEw };
+  const isInitialBaseline = !base.hasPriorBaseline;
+
+  const summaryObj = {
+    finishedAt: new Date().toISOString(),
+    finishedAtKzt: formatKztTime(),
+    durationMin,
+    parallelShardsCompleted: completedShardIds.length,
+    isInitialBaseline,
+    range: [RANGE_START, RANGE_END],
+    scannedFunkoSkus: totalScanned,
+    total429s,
+    abortedBy403: any403,
+    stoppedByDeadline: anyDeadline,
+    eanStats,
+    dbTotals: {
+      db404,
+      withPhotos,
+      withExtra,
+      plainOnly,
+      limitedCount,
+      eanDecodedCount,
+      eanDictSize: eanDict.size
+    },
+    alertsSentCount: totalAlerts,
+    boxOnlyUpdatesCount: allBoxOnly.length
+  };
+
+  if (!DRY_RUN) {
+    saveState(itemsMap, eanDict, summaryObj);
+    saveHistoryEvents(prevHistoryEvents, isInitialBaseline ? [] : allNewHistory);
+  }
+
+  if (!TG_BOT_TOKEN || activeRecipients.size === 0) return;
+
+  if (allOverflow.length > 0) {
+    await sendTelegramText(formatOverflowDigest(allOverflow), true);
+  }
+
+  // Rule 1a: Send consolidated Box-Number-Only updates list right at the end!
+  if (allBoxOnly.length > 0) {
+    await sendTelegramText(formatBoxOnlySummary(allBoxOnly), true);
+  }
+
+  const expectedShards = TOTAL_RANGE_SHARDS + 1;
+  const reportLines = [
+    `<b>ПРОВЕРКА FUNKO ЗАВЕРШЕНА (${RANGE_START}–${RANGE_END})</b>`,
+    `Завершено: ${escHtml(formatKztTime())} (за <b>${durationMin} мин</b> в ${completedShardIds.length}/${expectedShards} потоках)`,
+    `Проверено SKU: <b>${totalScanned}</b> · Пауз 429: ${total429s}`,
+    `5 баз EAN: Heo ${eanStats.heo || 0} · PF ${eanStats.pf || 0} · EW ${eanStats.ew || 0} · KD ${eanStats.kd || 0} · IBS ${eanStats.ibs || 0}`,
+    "",
+    totalAlerts > 0 || allBoxOnly.length > 0
+      ? `<b>Итоги прохода:</b> отправлено карточек — <b>${totalAlerts}</b>${allBoxOnly.length > 0 ? `, смен только номера коробки — <b>${allBoxOnly.length}</b>` : ""}.`
+      : "Новых сливов и изменений за этот проход нет.",
+    `Всего скрытых 404 в базе: <b>${db404}</b> (с фото: ${withPhotos} · с данными: ${withExtra} · по EAN: ${eanDecodedCount}).`,
+    `<i>Чтобы выгрузить удобную HTML-витрину всех изменений за день или неделю, отправь боту /day или /week.</i>`
+  ];
+  if (any403) reportLines.push("Внимание: часть запросов временно получила HTTP 403.");
+  if (anyDeadline) reportLines.push("Внимание: один из потоков достиг лимита времени, прогресс сохранён.");
+
+  await sendTelegramText(reportLines.join("\n"), true);
+  console.log(`[MERGE] Done in ${durationMin}m. TotalScanned=${totalScanned}, Alerts=${totalAlerts}, BoxOnly=${allBoxOnly.length}`);
+}
+
+// ===================== MODE 4: SINGLE (LOCAL / STANDALONE FALLBACK) =====================
+async function runSingleMode() {
+  const { itemsMap, eanDict, hasPriorBaseline } = loadState();
+  const prevHistoryEvents = loadHistoryEvents();
+  const isInitialBaseline = !hasPriorBaseline;
+  await refreshRecipients(true);
+
+  const knownSeriesSet = new Set();
+  for (const r of itemsMap.values()) {
+    if (isDb404Kind(r.kind) && r.series) knownSeriesSet.add(normalizeSeriesKey(r.series));
+  }
+
+  if (TG_BOT_TOKEN && activeRecipients.size > 0) {
+    await sendTelegramText(
+      [
+        `<b>ЗАПУСК ПРОВЕРКИ FUNKO (${RANGE_START}–${RANGE_END})</b>`,
+        `Старт: ${escHtml(formatKztTime())}`,
+        `В базе сейчас: <b>${itemsMap.size}</b> SKU | Источники: Funko.com + ${SKIP_EAN ? "без EAN-баз" : "5 баз EAN"}`
+      ].join("\n"),
+      true
+    );
+  }
+
+  const alertMgr = createLiveAlertManager(isInitialBaseline);
+  const eanStats = { pf: 0, heo: 0, ew: 0, kd: 0, ibs: 0 };
+
+  if (!SKIP_EAN) {
+    const [pf, heo, kd, ibs] = await Promise.all([
+      fetchPalletfly(eanDict, isInitialBaseline),
+      fetchHeo(eanDict, isInitialBaseline),
+      fetchKnihyDobrovsky(eanDict),
+      fetchIbsAlgolia(eanDict)
+    ]);
+    eanStats.pf = pf;
+    eanStats.heo = heo;
+    eanStats.kd = kd;
+    eanStats.ibs = ibs;
+    for (const r of itemsMap.values()) {
+      if (!isDb404Kind(r.kind) || r.kind === "went_live") continue;
+      const upc = r.upc || calcUPC(r.sku);
+      const entry = upc ? eanDict.get(upc) : null;
+      if (!entry) continue;
+      const res = applyEanEntryToRecord(r, entry);
+      if (res.changed && !isInitialBaseline) {
+        alertMgr.registerAlert(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
+      }
+    }
+  }
+
+  const sitemapSet = await fetchSitemapLiveSet();
+  const plan = buildDisjoint11WorkerPlan(itemsMap, sitemapSet, RANGE_START, RANGE_END, 1);
+  const fullQueue = [...plan.shards["2"].skus.filter((s) => s >= RANGE_START && s <= RANGE_END), ...plan.shards["1"].skus];
+
+  const scanRes = await scanAssignedSkus({
+    skuList: fullQueue,
+    itemsMap,
+    eanDict,
+    sitemapSet,
+    knownSeriesSet,
+    isInitialBaseline,
+    alertMgr,
+    onPeriodicCheckpoint: null
+  });
+
+  if (!SKIP_EAN && Date.now() < DEADLINE_MS) {
+    const ewRes = await fetchElbenwaldPrefixes(eanDict, itemsMap, new Set(fullQueue));
+    eanStats.ew = ewRes.matched;
+  }
+
+  await alertMgr.drain();
+
+  let db404 = 0, withPhotos = 0, withExtra = 0, plainOnly = 0, limitedCount = 0, eanDecodedCount = 0;
   for (const r of itemsMap.values()) {
     if (!isDb404Kind(r.kind)) continue;
     db404++;
@@ -2034,106 +2562,83 @@ async function main() {
     durationMin,
     isInitialBaseline,
     range: [RANGE_START, RANGE_END],
-    scannedFunkoSkus: scannedCount,
-    total429s,
-    abortedBy403,
-    stoppedByDeadline,
+    scannedFunkoSkus: scanRes.scannedCount,
+    total429s: scanRes.total429s,
+    abortedBy403: scanRes.abortedBy403,
+    stoppedByDeadline: scanRes.stoppedByDeadline,
     eanStats,
-    dbTotals: {
-      db404,
-      withPhotos,
-      withExtra,
-      plainOnly,
-      limitedCount,
-      eanDecodedCount,
-      eanDictSize: eanDict.size
-    },
-    alertsSentCount: alertsMap.size,
-    newPlainStubsCount: plainStubsFound.length
+    dbTotals: { db404, withPhotos, withExtra, plainOnly, limitedCount, eanDecodedCount, eanDictSize: eanDict.size },
+    alertsSentCount: alertMgr.alertsMap.size,
+    boxOnlyUpdatesCount: alertMgr.boxOnlyUpdates.length
   };
 
   if (!DRY_RUN) {
     saveState(itemsMap, eanDict, summaryObj);
-    if (!isInitialBaseline) {
-      saveHistoryEvents(prevHistoryEvents, buildCurrentHistoryEntries());
-    } else if (!fs.existsSync(HISTORY_FILE)) {
-      saveHistoryEvents([], []);
-    }
+    saveHistoryEvents(prevHistoryEvents, isInitialBaseline ? [] : alertMgr.historyEvents);
   } else {
     console.log("[DRY-RUN] Summary:", JSON.stringify(summaryObj, null, 2));
   }
 
-  // ---------- STAGE 4: Finish Real-Time Telegram Queue & Send End-of-Run Summary ----------
-  await drainTelegramQueue();
+  if (!TG_BOT_TOKEN || activeRecipients.size === 0) return;
 
-  if (!TG_BOT_TOKEN || activeRecipients.size === 0) {
-    console.log("[TG] Skipping Telegram delivery (TG_BOT_TOKEN / recipients not set).");
-    return;
-  }
+  if (alertMgr.overflowAlerts.length > 0) await sendTelegramText(formatOverflowDigest(alertMgr.overflowAlerts), true);
+  if (alertMgr.boxOnlyUpdates.length > 0) await sendTelegramText(formatBoxOnlySummary(alertMgr.boxOnlyUpdates), true);
 
-  if (isInitialBaseline) {
-    const lines = [
-      `<b>ПЕРВИЧНАЯ БАЗА СОБРАНА (${RANGE_START}–${RANGE_END})</b>`,
-      `Время: ${escHtml(formatKztTime())} (${durationMin} мин)`,
-      "",
-      `Проверено SKU на Funko: <b>${scannedCount}</b>`,
-      `Всего 404 в базе: <b>${db404}</b>`,
-      `- С фото на Funko: <b>${withPhotos}</b>`,
-      `- С данными (без фото): <b>${withExtra}</b>`,
-      `- Только серия: <b>${plainOnly}</b>`,
-      `- Лимитки: <b>${limitedCount}</b>`,
-      `- Расшифровано по 5 EAN-базам: <b>${eanDecodedCount}</b>`,
-      "",
-      `Словарь EAN-баз: <b>${eanDict.size}</b> шт. (Heo: ${eanStats.heo}, Palletfly: ${eanStats.pf}, Elbenwald: ${eanStats.ew}, KnihyDobrovsky: ${eanStats.kd}, IBS: ${eanStats.ibs})`,
-      "",
-      "Чтобы не заваливать чат старыми карточками, при первом запуске они сохранены тихо. Начиная со следующего запуска по расписанию (05:07, 12:33, 22:07 KZT) бот будет присылать каждое изменение сразу же в реальном времени."
-    ];
-    if (abortedBy403) lines.push("\nВнимание: Funko временно вернул HTTP 403, часть диапазона пропущена.");
-    await sendTelegramText(lines.join("\n"));
-    return;
-  }
-
-  // Individual cards were already delivered immediately during scanning; send overflow & bare-stub digests if any
-  if (overflowAlerts.length > 0) {
-    await sendTelegramText(formatOverflowDigest(overflowAlerts), true);
-  }
-
-  if (plainStubsFound.length > 0) {
-    await sendTelegramText(formatPlainStubsDigest(plainStubsFound), true);
-  }
-
-  // Always send a clean end-of-run summary so you know the scheduled run finished
-  const reportLines = [
-    `<b>ПРОВЕРКА FUNKO ЗАВЕРШЕНА (${RANGE_START}–${RANGE_END})</b>`,
-    `Завершено: ${escHtml(formatKztTime())} (${durationMin} мин)`,
-    `Проверено SKU: <b>${scannedCount}</b> | Пауз 429: ${total429s}`,
-    `5 EAN-баз: Heo ${eanStats.heo} | PF ${eanStats.pf} | EW ${eanStats.ew} | KD ${eanStats.kd} | IBS ${eanStats.ibs}`,
-    "",
-    alertsMap.size > 0 || plainStubsFound.length > 0
-      ? `<b>Найдено нового:</b> важных карточек/обновлений — <b>${alertsMap.size}</b> (отправлены сразу), пустых заглушек (только серия) — <b>${plainStubsFound.length}</b>.`
-      : "Новых сливов и изменений за этот проход нет.",
-    `Всего в базе: <b>${db404}</b> (с фото: ${withPhotos}, с данными: ${withExtra}, по EAN: ${eanDecodedCount}).`
-  ];
-  if (abortedBy403) reportLines.push("Внимание: Funko временно вернул HTTP 403.");
-  if (stoppedByDeadline) reportLines.push(`Внимание: достигнут лимит времени (${MAX_RUNTIME_MIN} мин), прогресс сохранён.`);
-
-  await sendTelegramText(reportLines.join("\n"), true);
-  console.log(`[DONE] Run finished in ${durationMin}m. Alerts=${alertsMap.size} (liveSent=${liveSentCount}), PlainStubs=${plainStubsFound.length}`);
+  await sendTelegramText(
+    [
+      `<b>ПРОВЕРКА FUNKO ЗАВЕРШЕНА (${RANGE_START}–${RANGE_END})</b>`,
+      `Завершено: ${escHtml(formatKztTime())} (${durationMin} мин)`,
+      `Проверено SKU: <b>${scanRes.scannedCount}</b> · Пауз 429: ${scanRes.total429s}`,
+      alertMgr.alertsMap.size > 0 || alertMgr.boxOnlyUpdates.length > 0
+        ? `<b>Итоги прохода:</b> отправлено карточек — <b>${alertMgr.alertsMap.size}</b>${alertMgr.boxOnlyUpdates.length > 0 ? `, смен только коробки — <b>${alertMgr.boxOnlyUpdates.length}</b>` : ""}.`
+        : "Новых сливов и изменений за этот проход нет.",
+      `Всего в базе: <b>${db404}</b> (с фото: ${withPhotos} · с данными: ${withExtra} · по EAN: ${eanDecodedCount}).`
+    ].join("\n"),
+    true
+  );
 }
 
-main().catch(async (err) => {
-  console.error("[FATAL]", err);
-  try {
-    if (TG_BOT_TOKEN && ADMIN_CHAT_ID && !DRY_RUN) {
-      await sendTelegramText(
-        `<b>ОШИБКА АВТО-СКАНЕРА FUNKO</b>\nВремя: ${escHtml(formatKztTime())}\nОшибка: <code>${escHtml(err?.message || String(err))}</code>`,
-        true,
-        { adminOnly: true }
-      );
-      try {
-        fs.writeFileSync("/tmp/funko_tg_err_sent", "1");
-      } catch (_) {}
+// ===================== ENTRYPOINT =====================
+async function main() {
+  console.log(
+    `[START] Funko Scanner v2.0 | mode=${RUN_MODE}${SHARD_ID ? ` shard=${SHARD_ID}` : ""} | ${formatKztTime()} | Range ${RANGE_START}-${RANGE_END}`
+  );
+
+  if (TEST_TELEGRAM_ONLY) {
+    if (!TG_BOT_TOKEN || !TG_CHAT_ID) {
+      console.error("[ERROR] TG_BOT_TOKEN or TG_CHAT_ID is empty!");
+      process.exit(1);
     }
-  } catch (_) {}
-  process.exit(1);
-});
+    await refreshRecipients(true);
+    await sendTelegramText(
+      `<b>Тест связи успешен</b>\n\nПараллельный сканер Funko (11 потоков + 5 EAN-баз, ${RANGE_START}–${RANGE_END}) подключён.\nВремя: ${escHtml(formatKztTime())}`
+    );
+    return;
+  }
+
+  if (RUN_MODE === "prepare") await runPrepareMode();
+  else if (RUN_MODE === "shard") await runShardMode();
+  else if (RUN_MODE === "merge") await runMergeMode();
+  else await runSingleMode();
+}
+
+const isDirectRun =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isDirectRun) {
+  main().catch(async (err) => {
+    console.error("[FATAL]", err);
+    try {
+      if (TG_BOT_TOKEN && ADMIN_CHAT_ID && !DRY_RUN) {
+        await sendTelegramText(
+          `<b>ОШИБКА АВТО-СКАНЕРА FUNKO (${escHtml(RUN_MODE)}${SHARD_ID ? ` #${SHARD_ID}` : ""})</b>\nВремя: ${escHtml(formatKztTime())}\nОшибка: <code>${escHtml(err?.message || String(err))}</code>`,
+          true,
+          { adminOnly: true }
+        );
+        try {
+          fs.writeFileSync("/tmp/funko_tg_err_sent", "1");
+        } catch (_) {}
+      }
+    } catch (_) {}
+    process.exit(1);
+  });
+}
