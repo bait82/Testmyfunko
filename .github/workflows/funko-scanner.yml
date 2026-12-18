@@ -37,10 +37,10 @@ jobs:
       run_shards: ${{ steps.prep.outputs.run_shards }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -79,10 +79,10 @@ jobs:
 
       - name: Upload prepared bundle for 11 parallel shards
         if: ${{ steps.prep.outputs.run_shards == 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: scanner-bundle
-          path: .scanner-bundle/
+          path: _scanner_bundle/
           if-no-files-found: error
           retention-days: 1
 
@@ -118,18 +118,18 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
       - name: Download prepared bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: scanner-bundle
-          path: .scanner-bundle/
+          path: _scanner_bundle/
 
       - name: Run isolated Funko shard ${{ matrix.shard }}
         env:
@@ -153,7 +153,7 @@ jobs:
             if node scanner.mjs; then
               exit 0
             fi
-            if [ -f ".scanner-shards/shard-${SHARD_ID}.json.gz" ]; then
+            if [ -f "_scanner_shards/shard-${SHARD_ID}.json.gz" ]; then
               echo "Partial shard checkpoint saved — preserving progress for merge."
               exit 1
             fi
@@ -166,10 +166,10 @@ jobs:
 
       - name: Upload shard ${{ matrix.shard }} result
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: shard-result-${{ matrix.shard }}
-          path: .scanner-shards/shard-${{ matrix.shard }}.json.gz
+          path: _scanner_shards/shard-${{ matrix.shard }}.json.gz
           if-no-files-found: warn
           retention-days: 1
 
@@ -181,24 +181,24 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout latest repository state
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
       - name: Download prepared bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: scanner-bundle
-          path: .scanner-bundle/
+          path: _scanner_bundle/
 
       - name: Download all 11 shard results
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: shard-result-*
-          path: .scanner-shards/
+          path: _scanner_shards/
           merge-multiple: true
 
       - name: Merge 11 shards into database & send final report

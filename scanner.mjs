@@ -56,8 +56,8 @@ const SUMMARY_FILE = path.join(DATA_DIR, "latest-summary.json");
 const HISTORY_FILE = path.join(DATA_DIR, "history.json");
 const EXTENSION_IMPORT_FILE = path.join(DATA_DIR, "import-from-extension.json");
 
-const BUNDLE_DIR = path.resolve(process.env.BUNDLE_DIR || ".scanner-bundle");
-const SHARDS_DIR = path.resolve(process.env.SHARDS_DIR || ".scanner-shards");
+const BUNDLE_DIR = path.resolve(process.env.BUNDLE_DIR || "_scanner_bundle");
+const SHARDS_DIR = path.resolve(process.env.SHARDS_DIR || "_scanner_shards");
 const SHARD_OUT_FILE = process.env.SHARD_OUT_FILE
   ? path.resolve(process.env.SHARD_OUT_FILE)
   : path.join(SHARDS_DIR, `shard-${SHARD_ID}.json.gz`);

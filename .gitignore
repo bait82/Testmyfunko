@@ -1,0 +1,5 @@
+node_modules/
+_scanner_bundle/
+_scanner_shards/
+.scanner-bundle/
+.scanner-shards/
