@@ -190,6 +190,39 @@ function isDb404Kind(kind) {
   return kind === "404_leak_photo" || kind === "404_extra_data" || kind === "404_plain" || kind === "went_live";
 }
 
+export function isRegularStoreOrExclusiveFlag(s) {
+  const v = normCleanText(s);
+  if (!v) return false;
+  return /^(?:retail(?:er)?\s+exclusives?|web\s+exclusives?|funko\s+(?:shop\s+)?exclusives?|exclusives?|pre-?order|coming\s+soon|new|in\s+stock|back\s+in\s+stock|sold\s+out)$/i.test(
+    v
+  );
+}
+
+function sanitizeLegacyRecordLimited(item) {
+  if (!item || typeof item !== "object") return item;
+  if (isRegularStoreOrExclusiveFlag(item.loyaltyExclusiveFlag)) {
+    if (!item.exclusivity && /exclusive/i.test(item.loyaltyExclusiveFlag)) {
+      item.exclusivity = normCleanText(item.loyaltyExclusiveFlag);
+    }
+    item.loyaltyExclusiveFlag = "";
+  }
+  const hasTruePcs = typeof item.loyaltyExclusivePieceCount === "number" && item.loyaltyExclusivePieceCount > 0;
+  const hasTrueTier =
+    Boolean(normCleanText(item.loyaltyExclusiveFlag)) ||
+    (/supreme|legendary|grail|ultra|royalty|limited/i.test(item.flag || "") && !isRegularStoreOrExclusiveFlag(item.flag));
+  const hasLimSeries = /limited edition/i.test(item.series || "");
+  if (
+    item.isLimited &&
+    !hasTruePcs &&
+    !hasTrueTier &&
+    !hasLimSeries &&
+    (isRegularStoreOrExclusiveFlag(item.flag) || /^retail(?:er)?\s+exclusives?$/i.test(normCleanText(item.exclusivity || "")))
+  ) {
+    item.isLimited = false;
+  }
+  return item;
+}
+
 function hasMoreThanJustSeries(r) {
   return Boolean(
     normCleanText(r.name) ||
@@ -300,14 +333,18 @@ export function detectRecordUpdates(prev, next) {
 
   if (fromHtml) return diffs;
 
-  const prevFlag = normCleanText(prev.loyaltyExclusiveFlag || prev.flag);
-  const nextFlag = normCleanText(next.loyaltyExclusiveFlag || next.flag);
-  if (prevFlag !== nextFlag && nextFlag) {
+  const prevLimFlag = !isRegularStoreOrExclusiveFlag(prev.loyaltyExclusiveFlag)
+    ? normCleanText(prev.loyaltyExclusiveFlag)
+    : "";
+  const nextLimFlag = !isRegularStoreOrExclusiveFlag(next.loyaltyExclusiveFlag)
+    ? normCleanText(next.loyaltyExclusiveFlag)
+    : "";
+  if (prevLimFlag !== nextLimFlag && nextLimFlag) {
     diffs.push({
-      field: "Статус выпуска",
-      before: prevFlag || "обычный",
-      after: nextFlag,
-      summary: prevFlag ? `Статус выпуска: ${prevFlag} -> ${nextFlag}` : `Добавлен статус выпуска: ${nextFlag}`
+      field: "Лимитка",
+      before: prevLimFlag || "обычный выпуск",
+      after: nextLimFlag,
+      summary: prevLimFlag ? `Ранг лимитки: ${prevLimFlag} -> ${nextLimFlag}` : `Добавлен ранг лимитки: ${nextLimFlag}`
     });
   }
 
@@ -320,14 +357,36 @@ export function detectRecordUpdates(prev, next) {
     });
   }
 
-  const prevExcl = normCleanText(prev.exclusivity || prev.retailerName);
-  const nextExcl = normCleanText(next.exclusivity || next.retailerName);
+  const getEffectiveExclusivity = (r) => {
+    const direct = normCleanText(r.exclusivity || r.retailerName);
+    if (direct) return direct;
+    const fl = normCleanText(r.flag);
+    return /exclusive/i.test(fl) && !/limited/i.test(fl) ? fl : "";
+  };
+  const prevExcl = getEffectiveExclusivity(prev);
+  const nextExcl = getEffectiveExclusivity(next);
   if (prevExcl !== nextExcl && nextExcl) {
     diffs.push({
       field: "Эксклюзив",
       before: prevExcl || "не был указан",
       after: nextExcl,
       summary: prevExcl ? `Эксклюзивность: ${prevExcl} -> ${nextExcl}` : `Указан эксклюзив: ${nextExcl}`
+    });
+  }
+
+  const getStoreStatusFlag = (r) => {
+    const fl = normCleanText(r.flag);
+    if (!fl || /exclusive/i.test(fl) || /supreme|legendary|grail|ultra|royalty|limited/i.test(fl)) return "";
+    return fl;
+  };
+  const prevStoreFlag = getStoreStatusFlag(prev);
+  const nextStoreFlag = getStoreStatusFlag(next);
+  if (prevStoreFlag !== nextStoreFlag && nextStoreFlag) {
+    diffs.push({
+      field: "Статус на сайте",
+      before: prevStoreFlag || "не был указан",
+      after: nextStoreFlag,
+      summary: prevStoreFlag ? `Статус на сайте: ${prevStoreFlag} -> ${nextStoreFlag}` : `Статус на сайте: ${nextStoreFlag}`
     });
   }
 
@@ -403,7 +462,7 @@ function loadState() {
           for (const [k, v] of Object.entries(parsed.eanDict)) eanDict.set(k, v);
         }
         if (Array.isArray(parsed.items)) {
-          for (const item of parsed.items) itemsMap.set(Number(item.sku), item);
+          for (const item of parsed.items) itemsMap.set(Number(item.sku), sanitizeLegacyRecordLimited(item));
         }
       }
       console.log(`[STATE] Loaded ${itemsMap.size} SKUs, ${eanDict.size} EAN entries (baseline=${hasPriorBaseline})`);
@@ -510,6 +569,16 @@ function buildHistoryEntry(sku, type, rec, notes, changes = [], newImages = [], 
   if (rec.hasOctane5) features.push("Octane5");
   if (rec.figureHeight) features.push(rec.figureHeight);
 
+  const trueLoyaltyFlag = !isRegularStoreOrExclusiveFlag(rec.loyaltyExclusiveFlag)
+    ? rec.loyaltyExclusiveFlag || ""
+    : !isRegularStoreOrExclusiveFlag(rec.flag) && rec.isLimited
+    ? rec.flag || ""
+    : "";
+  const effectiveExcl =
+    rec.exclusivity ||
+    rec.retailerName ||
+    (/exclusive/i.test(rec.flag || "") && !/limited/i.test(rec.flag || "") ? rec.flag : "");
+
   return {
     ts: new Date().toISOString(),
     sku,
@@ -522,11 +591,11 @@ function buildHistoryEntry(sku, type, rec, notes, changes = [], newImages = [], 
     price: rec.priceFormatted && rec.priceFormatted !== "—" ? rec.priceFormatted : rec.eanEurPrice || rec.eanWholesaleUsd || "",
     series: rec.series || "",
     license: rec.license || "",
-    exclusivity: rec.exclusivity || rec.retailerName || "",
+    exclusivity: effectiveExcl,
     features,
     description: rec.description ? String(rec.description).slice(0, 320) : "",
     isLimited: Boolean(rec.isLimited),
-    loyaltyFlag: rec.loyaltyExclusiveFlag || rec.flag || "",
+    loyaltyFlag: trueLoyaltyFlag,
     pieceCount: rec.loyaltyExclusivePieceCount || null,
     dropInfo: rec.dropInfo || rec.preSaleDate || "",
     notes: notes || [],
@@ -1049,25 +1118,38 @@ function parseSkuResponse(sku, httpStatus, data, inSitemap, prevRec, eanDict) {
   const descText = htmlToPlainText(p.longDescription || p.shortDescription || p.productDescription || "");
   const heightMatch = descText.match(/approximately\s+([\d.]+\s*in\s*(?:\([^)]+\))?)/i);
 
-  const loyaltyFlag = p.loyaltyExclusiveFlag && p.loyaltyExclusiveFlag !== "null" ? String(p.loyaltyExclusiveFlag) : "";
+  const rawLoyaltyFlag = p.loyaltyExclusiveFlag && p.loyaltyExclusiveFlag !== "null" ? normCleanText(p.loyaltyExclusiveFlag) : "";
+  const loyaltyFlag = isRegularStoreOrExclusiveFlag(rawLoyaltyFlag) ? "" : rawLoyaltyFlag;
   const pieceCount =
     typeof p.loyaltyExclusivePieceCount === "number" && p.loyaltyExclusivePieceCount > 0
       ? p.loyaltyExclusivePieceCount
       : null;
-  const generalFlag = p.flag && p.flag !== "null" ? String(p.flag) : "";
+  const generalFlag = p.flag && p.flag !== "null" ? normCleanText(p.flag) : "";
+  const hasTrueLimitedGeneralFlag =
+    /supreme|legendary|grail|ultra|royalty|limited/i.test(generalFlag) && !isRegularStoreOrExclusiveFlag(generalFlag);
+  const isRetailExclusiveOnly =
+    !pieceCount &&
+    !loyaltyFlag &&
+    !hasTrueLimitedGeneralFlag &&
+    !/limited edition/i.test(p.series || "") &&
+    (isRegularStoreOrExclusiveFlag(generalFlag) ||
+      isRegularStoreOrExclusiveFlag(rawLoyaltyFlag) ||
+      /^retail(?:er)?\s+exclusives?$/i.test(normCleanText(p.exclusivity || "")));
 
-  const isLimited = Boolean(
-    pieceCount ||
-      loyaltyFlag ||
-      p.isRetailerLEProduct ||
-      p.isLoyaltyExclusive ||
-      p.isFeaturedAccessLoyaltyExclusive ||
-      p.isInstantAccessLoyaltyExclusive ||
-      p.isSweepstakeLoyaltyExclusive ||
-      p.isSweepstakesV2 ||
-      /supreme|legendary|grail|ultra|royalty|limited/i.test(generalFlag) ||
-      /limited edition/i.test(p.series || "")
-  );
+  const isLimited =
+    !isRetailExclusiveOnly &&
+    Boolean(
+      pieceCount ||
+        loyaltyFlag ||
+        (p.isRetailerLEProduct && (pieceCount || loyaltyFlag || hasTrueLimitedGeneralFlag)) ||
+        p.isLoyaltyExclusive ||
+        p.isFeaturedAccessLoyaltyExclusive ||
+        p.isInstantAccessLoyaltyExclusive ||
+        p.isSweepstakeLoyaltyExclusive ||
+        p.isSweepstakesV2 ||
+        hasTrueLimitedGeneralFlag ||
+        /limited edition/i.test(p.series || "")
+    );
 
   const salesPriceVal = p.price?.sales?.value ?? p.listPrice ?? null;
   const salesPriceFmt = p.price?.sales?.formatted || (salesPriceVal !== null ? `$${salesPriceVal}` : "—");
@@ -1547,14 +1629,23 @@ export function formatAlertCard(event) {
     );
   }
 
-  if (r.isLimited || r.loyaltyExclusiveFlag || r.loyaltyExclusivePieceCount) {
-    const flagStr = (r.loyaltyExclusiveFlag || r.flag || "LIMITED").toUpperCase();
+  const trueLimFlag = !isRegularStoreOrExclusiveFlag(r.loyaltyExclusiveFlag)
+    ? r.loyaltyExclusiveFlag
+    : !isRegularStoreOrExclusiveFlag(r.flag) && r.isLimited
+    ? r.flag
+    : "";
+  if (r.isLimited || trueLimFlag || r.loyaltyExclusivePieceCount) {
+    const flagStr = (trueLimFlag || "LIMITED").toUpperCase();
     const pcsStr = r.loyaltyExclusivePieceCount ? ` — тираж ${r.loyaltyExclusivePieceCount.toLocaleString("ru-RU")} шт.` : "";
     lines.push(`• Лимитка: <b>${escHtml(flagStr)}${pcsStr}</b>`);
   }
 
-  if (r.exclusivity || r.retailerName) {
-    lines.push(`• Эксклюзив: ${escHtml(r.exclusivity || r.retailerName)}`);
+  const effectiveExcl =
+    r.exclusivity ||
+    r.retailerName ||
+    (/exclusive/i.test(r.flag || "") && !/limited/i.test(r.flag || "") ? r.flag : "");
+  if (effectiveExcl) {
+    lines.push(`• Эксклюзив: ${escHtml(effectiveExcl)}`);
   }
 
   if (r.dropInfo || r.preSaleDate) {
@@ -2070,12 +2161,17 @@ async function scanAssignedSkus({
               });
             }
             if (rec.isLimited || rec.loyaltyExclusivePieceCount) {
+              const trueTier = !isRegularStoreOrExclusiveFlag(rec.loyaltyExclusiveFlag)
+                ? rec.loyaltyExclusiveFlag
+                : !isRegularStoreOrExclusiveFlag(rec.flag)
+                ? rec.flag
+                : "";
               const limText = rec.loyaltyExclusivePieceCount
-                ? `${(rec.loyaltyExclusiveFlag || rec.flag || "LIMITED").toUpperCase()} (${rec.loyaltyExclusivePieceCount.toLocaleString("ru-RU")} шт.)`
-                : (rec.loyaltyExclusiveFlag || rec.flag || "LIMITED").toUpperCase();
+                ? `${(trueTier || "LIMITED").toUpperCase()} (${rec.loyaltyExclusivePieceCount.toLocaleString("ru-RU")} шт.)`
+                : (trueTier || "LIMITED").toUpperCase();
               newChanges.push({
                 field: "Лимитка",
-                before: "обычный",
+                before: "обычный выпуск",
                 after: limText,
                 summary: `Лимитированный выпуск: ${limText}`
               });
@@ -2114,7 +2210,7 @@ async function scanAssignedSkus({
               alertMgr.recordBoxOnlyChange(sku, rec, diffs[0]);
             } else {
               const gotPhotos = diffs.some((d) => d.field === "Фото Funko");
-              const gotLimited = diffs.some((d) => d.field === "Тираж" || d.field === "Статус выпуска");
+              const gotLimited = rec.isLimited && diffs.some((d) => d.field === "Тираж" || d.field === "Лимитка");
               const type = gotPhotos ? "got_photos" : gotLimited ? "limited_update" : "field_update";
               alertMgr.registerAlert(
                 sku,
