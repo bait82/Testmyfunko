@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2026-12-19T07:01:12.591Z",
-  "finishedAtKzt": "19.12.2026 12:01 KZT",
+  "finishedAt": "2026-12-19T09:01:39.758Z",
+  "finishedAtKzt": "19.12.2026 14:01 KZT",
   "durationMin": 31,
   "parallelShardsCompleted": 11,
   "isInitialBaseline": false,
@@ -28,6 +28,6 @@
     "eanDecodedCount": 421,
     "eanDictSize": 1620
   },
-  "alertsSentCount": 0,
+  "alertsSentCount": 29,
   "boxOnlyUpdatesCount": 0
 }
