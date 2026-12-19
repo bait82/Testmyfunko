@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2026-12-19T11:01:23.453Z",
-  "finishedAtKzt": "19.12.2026 16:01 KZT",
+  "finishedAt": "2026-12-19T13:01:24.806Z",
+  "finishedAtKzt": "19.12.2026 18:01 KZT",
   "durationMin": 31,
   "parallelShardsCompleted": 11,
   "isInitialBaseline": false,
@@ -8,7 +8,7 @@
     91000,
     105000
   ],
-  "scannedFunkoSkus": 11219,
+  "scannedFunkoSkus": 11218,
   "total429s": 0,
   "abortedBy403": false,
   "stoppedByDeadline": false,
