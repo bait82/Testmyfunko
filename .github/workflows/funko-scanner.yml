@@ -17,7 +17,7 @@ on:
         required: false
         default: "105000"
       skip_ean:
-        description: "Пропустить 8 EAN-баз (true / false)"
+        description: "Пропустить 9 EAN-баз (true / false)"
         required: false
         default: "false"
 
@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   prepare:
-    name: "Подготовка плана и 8 баз EAN"
+    name: "Подготовка плана и 9 баз EAN"
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
