@@ -612,7 +612,7 @@ function buildHistoryEntry(sku, type, rec, notes, changes = [], newImages = [], 
   };
 }
 
-// ===================== 7 VERIFIED EAN DATABASES (6 SERVER + DOBRÉ-KNIHY SYNC) =====================
+// ===================== 8 VERIFIED EAN DATABASES (7 SERVER + DOBRÉ-KNIHY SYNC) =====================
 function mergeEanDictEntry(eanDict, barcode, patch) {
   const upc = normalizeBarcodeToUpc12(barcode);
   if (!upc) return null;
@@ -636,12 +636,13 @@ function synthesizeBestEanTitle(entry) {
   const heo = normCleanText(entry.heoTitle || "");
   const ds = normCleanText(entry.dsTitle || "");
   const dk = normCleanText(entry.dkTitle || "");
+  const pb = normCleanText(entry.pbTitle || "");
   const kd = normCleanText(entry.kdTitle || "");
   const ibs = normCleanText(entry.ibsTitle || "");
   let ew = normCleanText(entry.ewTitle || "");
   if (ew) ew = ew.replace(/\s+Funko\s+Pop!?\s+Figur$/i, "").trim();
 
-  const candidates = [pf, heo, ds, dk, kd, ibs, ew].filter(Boolean);
+  const candidates = [pf, heo, ds, dk, pb, kd, ibs, ew].filter(Boolean);
   let best = candidates.find((c) => !isGenericPlaceholderTitle(c)) || candidates[0] || "";
   if (best && ew && /glow in the dark/i.test(ew) && !/glow/i.test(best)) {
     best += " (Glow-in-the-Dark)";
@@ -658,7 +659,16 @@ function applyEanEntryToRecord(rec, entry) {
 
   const bestName = synthesizeBestEanTitle(entry);
   const hasExtra = Boolean(
-    bestName || entry.heoImageUrl || entry.dsImageUrl || entry.dkImageUrl || entry.kdImageUrl || entry.heoEta || entry.dsEta || entry.dkEta || entry.kdEta
+    bestName ||
+      entry.heoImageUrl ||
+      entry.dsImageUrl ||
+      entry.dkImageUrl ||
+      entry.pbImageUrl ||
+      entry.kdImageUrl ||
+      entry.heoEta ||
+      entry.dsEta ||
+      entry.dkEta ||
+      entry.kdEta
   );
   if (!hasExtra) return { changed: false, notes: [], changes: [], newImages: [] };
 
@@ -667,6 +677,7 @@ function applyEanEntryToRecord(rec, entry) {
   if (entry.heoTitle || entry.heoImageUrl) sources.push("Heo");
   if (entry.dsTitle || entry.dsImageUrl) sources.push("DSModellismo");
   if (entry.dkTitle || entry.dkImageUrl) sources.push(entry.dkSource || "DobréKnihy");
+  if (entry.pbTitle || entry.pbImageUrl) sources.push("Pokebreak");
   if (entry.ewTitle) sources.push("Elbenwald");
   if (entry.kdTitle) sources.push("KnihyDobrovsky");
   if (entry.ibsTitle) sources.push("IBS");
@@ -676,6 +687,7 @@ function applyEanEntryToRecord(rec, entry) {
     entry.heoTitle,
     entry.dsTitle,
     entry.dkTitle,
+    entry.pbTitle,
     entry.ewTitle,
     entry.kdTitle,
     entry.ibsTitle,
@@ -694,7 +706,7 @@ function applyEanEntryToRecord(rec, entry) {
   rec.eanMoq = entry.pfMoq ?? rec.eanMoq ?? null;
   rec.eanCasePack = entry.pfCasePack ?? entry.heoCasePack ?? rec.eanCasePack ?? null;
   rec.eanEurPrice =
-    entry.ewPriceEur || entry.heoPriceEur || entry.dsPriceEur || entry.dkPriceEur || entry.ibsPriceEur || rec.eanEurPrice || "";
+    entry.ewPriceEur || entry.heoPriceEur || entry.dsPriceEur || entry.dkPriceEur || entry.pbPriceEur || entry.ibsPriceEur || rec.eanEurPrice || "";
   rec.eanB2bCreatedDate = entry.ewCreatedDate || rec.eanB2bCreatedDate || "";
   rec.eanExactEta = entry.heoEta || entry.kdEta || entry.dsEta || entry.dkEta || rec.eanExactEta || "";
   rec.eanBoxNumber = entry.kdBoxNumber || entry.dkBoxNumber || rec.eanBoxNumber || "";
@@ -705,6 +717,7 @@ function applyEanEntryToRecord(rec, entry) {
     entry.heoImageUrl ||
     entry.dsImageUrl ||
     entry.dkImageUrl ||
+    entry.pbImageUrl ||
     entry.kdImageUrl ||
     entry.ibsImageUrl ||
     entry.ewImageUrl ||
@@ -712,13 +725,14 @@ function applyEanEntryToRecord(rec, entry) {
     rec.eanImageUrl ||
     "";
   rec.eanHasChaseHint = /styles may vary|\bchase\b|w\/ch\b/i.test(allFlagText);
-  rec.eanHasGitdHint = /glow[- ]in[- ]the[- ]dark|\(glow\)|im dunkeln leuchtet|leuchtet im dunkeln|\bgitd\b/i.test(allFlagText);
-  rec.eanHasFlockedHint = /\bflocked\b|\bbeflockt\b/i.test(allFlagText);
+  rec.eanHasGitdHint = /glow[- ]in[- ]the[- ]dark|\(glow\)|\(gw\)|im dunkeln leuchtet|leuchtet im dunkeln|\bgitd\b/i.test(allFlagText);
+  rec.eanHasFlockedHint = /\bflocked\b|\(fl\)|\bbeflockt\b/i.test(allFlagText);
   rec.eanLinks = {
     palletfly: entry.pfUrl || rec.eanLinks?.palletfly || "",
     heo: entry.heoUrl || rec.eanLinks?.heo || "",
     dsmodellismo: entry.dsUrl || rec.eanLinks?.dsmodellismo || "",
     dobreknihy: entry.dkUrl || rec.eanLinks?.dobreknihy || "",
+    pokebreak: entry.pbUrl || rec.eanLinks?.pokebreak || "",
     elbenwald: entry.ewUrl || rec.eanLinks?.elbenwald || "",
     knihydobrovsky: entry.kdUrl || rec.eanLinks?.knihydobrovsky || "",
     ibs: entry.ibsUrl || rec.eanLinks?.ibs || ""
@@ -1197,6 +1211,71 @@ export function loadDobreKnihyImport(eanDict, filePath = DOBRE_KNIHY_FILE) {
     }
   } catch (e) {
     console.warn("[EAN-DK] Could not read dobre-knihy-ean.json:", e.message);
+  }
+  return ingested;
+}
+
+// 8. Pokebreak.eu (Czech Shoptet store — open Asmodee CZ catalog with FK<sku> codes up to 99xxx, zero Cloudflare!)
+export function parsePokebreakCatalogHtml(html) {
+  const results = [];
+  if (!html) return results;
+  const blocks = String(html).split('<div class="product"').slice(1);
+  for (const b of blocks) {
+    const fkM = b.match(/data-micro="sku">F[KU](\d{5,6})</i) || b.match(/\bFK(\d{5,6})\b/);
+    if (!fkM) continue;
+    const sku = Number(fkM[1]);
+    if (!sku || sku < 10000 || sku > 199999) continue;
+    const upc = calcUPC(sku);
+    if (!upc) continue;
+
+    const nameM = b.match(/data-micro="name"[^>]*>([\s\S]*?)<\/span>/i) || b.match(/class="name"[^>]*>([\s\S]*?)<\/a>/i);
+    const title = normCleanText(htmlToPlainText(nameM ? nameM[1] : ""));
+    if (!title || isGenericPlaceholderTitle(title)) continue;
+
+    const hrefM = b.match(/href="([^"]+)"/);
+    const pbUrl = hrefM ? (hrefM[1].startsWith("http") ? hrefM[1] : `https://www.pokebreak.eu${hrefM[1]}`) : "";
+    const imgM = b.match(/data-src="([^"]+)"|src="(https:\/\/cdn\.myshoptet\.com[^"]+)"/i);
+    const rawImg = imgM ? (imgM[1] || imgM[2] || "").trim() : "";
+    const pbImageUrl =
+      rawImg && /^https?:\/\//i.test(rawImg) && !/missing_images|placeholder|no[-_]?image/i.test(rawImg) ? rawImg : "";
+
+    results.push({ upc, patch: { pbTitle: title, pbImageUrl, pbUrl } });
+  }
+  return results;
+}
+
+async function fetchPokebreak(eanDict, isFullBackfill = false) {
+  let ingested = 0;
+  const urls = [];
+  const mainPages = isFullBackfill ? 45 : 10;
+  for (let p = 1; p <= mainPages; p++) {
+    urls.push(p === 1 ? "https://www.pokebreak.eu/funko/?order=-date" : `https://www.pokebreak.eu/funko/strana-${p}/?order=-date`);
+  }
+  const prePages = isFullBackfill ? 6 : 2;
+  for (let p = 1; p <= prePages; p++) {
+    urls.push(p === 1 ? "https://www.pokebreak.eu/predobjednavky/?order=-date" : `https://www.pokebreak.eu/predobjednavky/strana-${p}/?order=-date`);
+  }
+  const figPages = isFullBackfill ? 10 : 2;
+  for (let p = 1; p <= figPages; p++) {
+    urls.push(p === 1 ? "https://www.pokebreak.eu/funko-figurky-2/?order=-date" : `https://www.pokebreak.eu/funko-figurky-2/strana-${p}/?order=-date`);
+  }
+
+  const CONCURRENCY = 4;
+  for (let i = 0; i < urls.length; i += CONCURRENCY) {
+    await Promise.all(
+      urls.slice(i, i + CONCURRENCY).map(async (u) => {
+        try {
+          const r = await fetchWithTimeout(u, { headers: { "Accept-Language": "cs-CZ,cs;q=0.9,en;q=0.8" } }, 15000);
+          if (!r.ok) return;
+          const html = await r.text();
+          for (const item of parsePokebreakCatalogHtml(html)) {
+            mergeEanDictEntry(eanDict, item.upc, item.patch);
+            ingested++;
+          }
+        } catch (_) {}
+      })
+    );
+    if (i + CONCURRENCY < urls.length) await sleep(120);
   }
   return ingested;
 }
@@ -1844,6 +1923,7 @@ export function formatAlertCard(event) {
   }
   if (r.eanLinks?.heo) links.push(`<a href="${escHtml(r.eanLinks.heo)}">Heo</a>`);
   if (r.eanLinks?.dsmodellismo) links.push(`<a href="${escHtml(r.eanLinks.dsmodellismo)}">DSModellismo</a>`);
+  if (r.eanLinks?.pokebreak) links.push(`<a href="${escHtml(r.eanLinks.pokebreak)}">Pokebreak</a>`);
   if (r.eanLinks?.dobreknihy) links.push(`<a href="${escHtml(r.eanLinks.dobreknihy)}">Dobré-Knihy</a>`);
   if (r.eanLinks?.palletfly) links.push(`<a href="${escHtml(r.eanLinks.palletfly)}">Palletfly</a>`);
   lines.push(`<b>Ссылки:</b> ${links.join(" · ")}`);
@@ -2420,12 +2500,13 @@ async function scanAssignedSkus({
   return { updatedItemsMap, scannedCount, total429s, abortedBy403, stoppedByDeadline };
 }
 
-// ===================== MODE 1: PREPARE + 7 EAN DBs =====================
+// ===================== MODE 1: PREPARE + 8 EAN DBs =====================
 async function runPrepareMode() {
   const { itemsMap, eanDict, hasPriorBaseline } = loadState();
   const isInitialBaseline = !hasPriorBaseline;
   const hadPriorDsData = Array.from(eanDict.values()).some((v) => Boolean(v?.dsTitle));
   const hadPriorDkData = Array.from(eanDict.values()).some((v) => Boolean(v?.dkTitle));
+  const hadPriorPbData = Array.from(eanDict.values()).some((v) => Boolean(v?.pbTitle));
   await refreshRecipients(true);
 
   const knownSeriesSet = new Set();
@@ -2438,7 +2519,7 @@ async function runPrepareMode() {
       [
         `<b>ЗАПУСК ПАРАЛЛЕЛЬНОЙ ПРОВЕРКИ FUNKO (${RANGE_START}–${RANGE_END})</b>`,
         `Старт: ${escHtml(formatKztTime())}`,
-        `Потоки: <b>${TOTAL_RANGE_SHARDS} равных потоков</b> диапазона + <b>11-й поток</b> (карточки с именем в ожидании фото) + ${SKIP_EAN ? "без EAN-баз" : "7 баз EAN (вкл. DSModellismo + Dobré-Knihy)"}`,
+        `Потоки: <b>${TOTAL_RANGE_SHARDS} равных потоков</b> диапазона + <b>11-й поток</b> (карточки с именем в ожидании фото) + ${SKIP_EAN ? "без EAN-баз" : "8 баз EAN (вкл. DSModellismo, Pokebreak, Dobré-Knihy)"}`,
         `В базе сейчас: <b>${itemsMap.size}</b> SKU. Все важные изменения и фото приходят сразу.`
       ].join("\n"),
       true
@@ -2446,14 +2527,15 @@ async function runPrepareMode() {
   }
 
   const alertMgr = createLiveAlertManager(isInitialBaseline);
-  const eanStats = { pf: 0, heo: 0, ds: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
+  const eanStats = { pf: 0, heo: 0, ds: 0, pb: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
 
   if (!SKIP_EAN) {
-    console.log(`[PREPARE] Polling bulk EAN databases (Palletfly, Heo, DSModellismo [full=${!hadPriorDsData}], KnihyDobrovsky, IBS) + Dobré-Knihy sync file...`);
-    const [pf, heo, ds, kd, ibs] = await Promise.all([
+    console.log(`[PREPARE] Polling bulk EAN databases (Palletfly, Heo, DSModellismo [full=${!hadPriorDsData}], Pokebreak [full=${!hadPriorPbData}], KnihyDobrovsky, IBS) + Dobré-Knihy sync file...`);
+    const [pf, heo, ds, pb, kd, ibs] = await Promise.all([
       fetchPalletfly(eanDict, isInitialBaseline),
       fetchHeo(eanDict, isInitialBaseline),
       fetchDsModellismo(eanDict, isInitialBaseline || !hadPriorDsData),
+      fetchPokebreak(eanDict, isInitialBaseline || !hadPriorPbData),
       fetchKnihyDobrovsky(eanDict),
       fetchIbsAlgolia(eanDict)
     ]);
@@ -2461,10 +2543,11 @@ async function runPrepareMode() {
     eanStats.pf = pf;
     eanStats.heo = heo;
     eanStats.ds = ds;
+    eanStats.pb = pb;
     eanStats.dk = dk;
     eanStats.kd = kd;
     eanStats.ibs = ibs;
-    console.log(`[PREPARE] Bulk EAN done: PF=${pf}, Heo=${heo}, DS=${ds}, DK=${dk}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
+    console.log(`[PREPARE] Bulk EAN done: PF=${pf}, Heo=${heo}, DS=${ds}, PB=${pb}, DK=${dk}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
 
     const firstTimeBackfillReveals = [];
     let firstTimeBackfillEtaCount = 0;
@@ -2480,9 +2563,11 @@ async function runPrepareMode() {
       if (res.changed && !isInitialBaseline) {
         const isFirstDs = !hadPriorDsData && Boolean(entry.dsTitle || entry.dsImageUrl || entry.dsEta);
         const isFirstDk = !hadPriorDkData && Boolean(entry.dkTitle || entry.dkImageUrl || entry.dkEta);
-        if (isFirstDs || isFirstDk) {
+        const isFirstPb = !hadPriorPbData && Boolean(entry.pbTitle || entry.pbImageUrl);
+        if (isFirstDs || isFirstDk || isFirstPb) {
           if (isFirstDs) backfillLabels.add("DSModellismo.it");
           if (isFirstDk) backfillLabels.add("Dobré-Knihy.cz");
+          if (isFirstPb) backfillLabels.add("Pokebreak.eu");
           const histEntry = buildHistoryEntry(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
           alertMgr.historyEvents.push(histEntry);
           if (!hadNameBefore || res.changes.some((c) => c.field === "Имя (EAN)")) {
@@ -2764,7 +2849,7 @@ async function runMergeMode() {
     `<b>ПРОВЕРКА FUNKO ЗАВЕРШЕНА (${RANGE_START}–${RANGE_END})</b>`,
     `Завершено: ${escHtml(formatKztTime())} (за <b>${durationMin} мин</b> в ${completedShardIds.length}/${expectedShards} потоках)`,
     `Проверено SKU: <b>${totalScanned}</b> · Пауз 429: ${total429s}`,
-    `7 баз EAN: Heo ${eanStats.heo || 0} · PF ${eanStats.pf || 0} · DS ${eanStats.ds || 0} · DK ${eanStats.dk || 0} · EW ${eanStats.ew || 0} · KD ${eanStats.kd || 0} · IBS ${eanStats.ibs || 0}`,
+    `8 баз EAN: Heo ${eanStats.heo || 0} · PF ${eanStats.pf || 0} · DS ${eanStats.ds || 0} · PB ${eanStats.pb || 0} · DK ${eanStats.dk || 0} · EW ${eanStats.ew || 0} · KD ${eanStats.kd || 0} · IBS ${eanStats.ibs || 0}`,
     "",
     totalAlerts > 0 || allBoxOnly.length > 0
       ? `<b>Итоги прохода:</b> отправлено карточек — <b>${totalAlerts}</b>${allBoxOnly.length > 0 ? `, смен только номера коробки — <b>${allBoxOnly.length}</b>` : ""}.`
@@ -2804,13 +2889,15 @@ async function runSingleMode() {
 
   const alertMgr = createLiveAlertManager(isInitialBaseline);
   const hadPriorDsData = Array.from(eanDict.values()).some((v) => Boolean(v?.dsTitle));
-  const eanStats = { pf: 0, heo: 0, ds: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
+  const hadPriorPbData = Array.from(eanDict.values()).some((v) => Boolean(v?.pbTitle));
+  const eanStats = { pf: 0, heo: 0, ds: 0, pb: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
 
   if (!SKIP_EAN) {
-    const [pf, heo, ds, kd, ibs] = await Promise.all([
+    const [pf, heo, ds, pb, kd, ibs] = await Promise.all([
       fetchPalletfly(eanDict, isInitialBaseline),
       fetchHeo(eanDict, isInitialBaseline),
       fetchDsModellismo(eanDict, isInitialBaseline || !hadPriorDsData),
+      fetchPokebreak(eanDict, isInitialBaseline || !hadPriorPbData),
       fetchKnihyDobrovsky(eanDict),
       fetchIbsAlgolia(eanDict)
     ]);
@@ -2818,6 +2905,7 @@ async function runSingleMode() {
     eanStats.pf = pf;
     eanStats.heo = heo;
     eanStats.ds = ds;
+    eanStats.pb = pb;
     eanStats.dk = dk;
     eanStats.kd = kd;
     eanStats.ibs = ibs;
