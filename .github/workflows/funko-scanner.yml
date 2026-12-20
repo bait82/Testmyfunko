@@ -214,6 +214,13 @@ jobs:
           RANGE_END: ${{ github.event.inputs.range_end || '105000' }}
         run: node scanner.mjs
 
+      - name: Build mobile-ready full DB HTML snapshot
+        if: ${{ always() }}
+        run: |
+          if [ -f data/state.json.gz ] && [ -f build-full-db-html.mjs ]; then
+            node build-full-db-html.mjs
+          fi
+
       - name: Commit and push merged database back to repo
         if: ${{ always() }}
         run: |
@@ -225,6 +232,8 @@ jobs:
           git config user.email "actions@users.noreply.github.com"
           git add data/state.json.gz data/latest-summary.json
           [ -f data/history.json ] && git add data/history.json || true
+          [ -f data/full-db.html.gz ] && git add data/full-db.html.gz || true
+          [ -f data/full-db-meta.json ] && git add data/full-db-meta.json || true
           if git diff --cached --quiet; then
             echo "Database unchanged."
             exit 0
