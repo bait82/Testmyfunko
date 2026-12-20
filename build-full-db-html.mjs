@@ -39,6 +39,24 @@ function calcEAN13(sku) {
   return "0" + base + ((10 - ((odd * 3 + even) % 10)) % 10);
 }
 
+/**
+ * Natural alphabetical comparison for Funko series names:
+ * - Letters (A-Z, А-Я) come FIRST in natural A-Z order (so S2 < S10)
+ * - Leading digits/symbols (e.g. "2027 Q2 Limited Edition") come after Z
+ * - "Без серии" always goes last
+ */
+function compareSeriesAlpha(a, b) {
+  const sa = String(a || "").trim();
+  const sb = String(b || "").trim();
+  if (sa === sb) return 0;
+  if (!sa || sa === "Без серии") return 1;
+  if (!sb || sb === "Без серии") return -1;
+  const aIsAlpha = /^[A-Za-zА-Яа-яЁё]/.test(sa);
+  const bIsAlpha = /^[A-Za-zА-Яа-яЁё]/.test(sb);
+  if (aIsAlpha !== bIsAlpha) return aIsAlpha ? -1 : 1;
+  return sa.localeCompare(sb, "en", { numeric: true, sensitivity: "base" });
+}
+
 function formatKztDate(isoStr, withTime = false) {
   const ms = Date.parse(isoStr);
   if (Number.isNaN(ms)) return "—";
@@ -56,7 +74,7 @@ function formatKztFilenameStamp(ms = Date.now()) {
 }
 
 
-// ===================== SHARED CLASSIFICATION & EDITORIAL THEME =====================
+// ===================== SHARED CLASSIFICATION & EDITORIAL THEME (LIGHT + DARK) =====================
 const EVENT_META = {
   new_photo_leak: { priority: 100, cat: "photos", badge: "НОВЫЙ СЛИВ С ФОТО", cls: "b-photo" },
   got_photos: { priority: 95, cat: "photos", badge: "ДОБАВЛЕНЫ ФОТО", cls: "b-photo" },
@@ -147,64 +165,112 @@ const GOOGLE_FONTS_LINK = `<link rel="preconnect" href="https://fonts.googleapis
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Playfair+Display:ital,wght@0,700;1,400;1,600&display=swap" rel="stylesheet" />`;
 
+const THEME_INIT_SCRIPT = `<script>(function(){try{var t=localStorage.getItem("funko_html_theme");if(!t&&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches)t="dark";if(t==="dark")document.documentElement.setAttribute("data-theme","dark");}catch(_){}})();</script>`;
+
 const SHARED_EDITORIAL_CSS = `
 :root {
-  --pad-x: clamp(14px, 4.5vw, 72px);
+  --pad-x: clamp(14px, 4vw, 56px);
+  --canvas: #EEF2F6;
   --paper: #FFFFFF;
   --surface: #F8FAFC;
-  --band: #EEF2F7;
+  --band: #E4EBF4;
+  --glass: rgba(255, 255, 255, 0.94);
   --ink: #0F172A;
   --ink2: #334155;
-  --mute: #475569;
+  --mute: #64748B;
   --hair: #CBD5E1;
   --hair-soft: #E2E8F0;
+  --card-border: #D5DEE9;
+  --card-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 4px 12px rgba(15, 23, 42, 0.03);
+  --card-shadow-hover: 0 4px 14px rgba(15, 23, 42, 0.09);
   --accent: #1D4ED8;
-  --accent-text: #1E3A8A;
+  --accent-text: #1E40AF;
   --accent-bg: #EFF6FF;
-  --accent-2: #B91C1C;
+  --accent-border: #BFDBFE;
+  --accent-2: #DC2626;
   --accent-2-text: #991B1B;
   --accent-2-bg: #FEF2F2;
-  --glow-text: #065F46;
+  --accent-2-border: #FECACA;
+  --glow-text: #047857;
   --glow-bg: #ECFDF5;
-  --spec-text: #5B21B6;
+  --glow-border: #A7F3D0;
+  --spec-text: #6D28D9;
   --spec-bg: #F5F3FF;
+  --spec-border: #DDD6FE;
+  --pill-active-bg: #0F172A;
+  --pill-active-ink: #FFFFFF;
+  --img-stage: #FFFFFF;
 }
+html[data-theme="dark"] {
+  --canvas: #0B1120;
+  --paper: #131C2E;
+  --surface: #0F172A;
+  --band: #162033;
+  --glass: rgba(11, 17, 32, 0.94);
+  --ink: #F1F5F9;
+  --ink2: #CBD5E1;
+  --mute: #94A3B8;
+  --hair: #334155;
+  --hair-soft: #1E293B;
+  --card-border: #25344E;
+  --card-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+  --card-shadow-hover: 0 6px 20px rgba(0, 0, 0, 0.45);
+  --accent: #3B82F6;
+  --accent-text: #93C5FD;
+  --accent-bg: rgba(59, 130, 246, 0.16);
+  --accent-border: rgba(59, 130, 246, 0.35);
+  --accent-2: #EF4444;
+  --accent-2-text: #FCA5A5;
+  --accent-2-bg: rgba(239, 68, 68, 0.16);
+  --accent-2-border: rgba(239, 68, 68, 0.35);
+  --glow-text: #6EE7B7;
+  --glow-bg: rgba(16, 185, 129, 0.16);
+  --glow-border: rgba(16, 185, 129, 0.35);
+  --spec-text: #C4B5FD;
+  --spec-bg: rgba(139, 92, 246, 0.18);
+  --spec-border: rgba(139, 92, 246, 0.38);
+  --pill-active-bg: #3B82F6;
+  --pill-active-ink: #FFFFFF;
+  --img-stage: #FFFFFF;
+}
+
 *, *::before, *::after { box-sizing: border-box; }
 html {
   scroll-behavior: smooth;
-  background: var(--paper);
+  background: var(--canvas);
   color: var(--ink);
   font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  font-size: 15.5px;
+  font-size: 15px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -webkit-text-size-adjust: 100%;
 }
 body {
   margin: 0;
-  padding: 28px var(--pad-x) 76px;
-  background: var(--paper);
+  padding: 20px var(--pad-x) 84px;
+  background: var(--canvas);
   color: var(--ink);
   overflow-x: clip;
+  transition: background 0.18s ease, color 0.18s ease;
 }
-.page { max-width: 1180px; margin: 0 auto; }
+.page { max-width: 1220px; margin: 0 auto; }
 h1 {
   font-family: 'Playfair Display', Georgia, serif;
   font-weight: 700;
-  font-size: clamp(28px, 4.8vw, 56px);
+  font-size: clamp(26px, 4.4vw, 48px);
   line-height: 1.08;
-  letter-spacing: -0.025em;
-  margin: 0 0 12px;
+  letter-spacing: -0.02em;
+  margin: 0 0 10px;
   color: var(--ink);
   text-wrap: pretty;
 }
 h2 {
   font-family: 'Playfair Display', Georgia, serif;
   font-weight: 700;
-  font-size: clamp(22px, 3vw, 34px);
-  line-height: 1.15;
-  letter-spacing: -0.02em;
-  margin: 0 0 8px;
+  font-size: clamp(20px, 2.8vw, 30px);
+  line-height: 1.18;
+  letter-spacing: -0.015em;
+  margin: 0;
   color: var(--ink);
 }
 h3 {
@@ -217,28 +283,71 @@ h3 {
 }
 a { color: var(--accent-text); }
 
-/* Hero */
+/* Hero Panel */
+.hero-card {
+  background: var(--paper);
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  padding: 22px 24px 18px;
+  box-shadow: var(--card-shadow);
+  margin-bottom: 14px;
+}
+.hero-top-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hair-soft);
+}
+.hero-kicker {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent-text);
+}
+.theme-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--hair);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s, background 0.15s;
+}
+.theme-btn:hover { border-color: var(--accent); color: var(--accent-text); }
 .hero {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 16px 36px;
+  gap: 14px 32px;
   align-items: end;
-  padding-bottom: 22px;
-  border-bottom: 2px solid var(--ink);
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--hair-soft);
 }
 .hero-deck {
-  font-size: 15px;
+  font-size: 14.5px;
   line-height: 1.55;
   color: var(--ink2);
-  max-width: 64ch;
+  max-width: 66ch;
   margin: 0;
 }
 .hero-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 16px;
+  gap: 6px 14px;
   margin-top: 10px;
-  font-family: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 12px;
   color: var(--mute);
 }
@@ -246,32 +355,40 @@ a { color: var(--accent-text); }
 .hero-num {
   font-family: 'Playfair Display', Georgia, serif;
   font-weight: 700;
-  font-size: clamp(50px, 7.5vw, 96px);
-  line-height: 0.88;
+  font-size: clamp(44px, 6.5vw, 82px);
+  line-height: 0.9;
   letter-spacing: -0.03em;
   color: var(--accent-text);
   display: block;
 }
 .hero-num-cap {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--mute);
-  margin-top: 6px;
+  margin-top: 5px;
   display: block;
 }
 
-/* Open 4-column hairline metrics strip */
+/* Metrics Strip inside Hero Card */
 .metrics-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px 24px;
-  padding: 16px 0 18px;
-  border-bottom: 1px solid var(--hair);
+  gap: 12px;
+  padding-top: 16px;
 }
-.metric-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.metric-item {
+  background: var(--surface);
+  border: 1px solid var(--hair-soft);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
 .metric-val {
   font-family: 'JetBrains Mono', ui-monospace, Consolas, monospace;
-  font-size: 22px;
-  font-weight: 600;
+  font-size: 20px;
+  font-weight: 700;
   color: var(--ink);
   line-height: 1.2;
 }
@@ -279,7 +396,7 @@ a { color: var(--accent-text); }
 .metric-val.ch-val { color: var(--accent-text); }
 .metric-val.gw-val { color: var(--glow-text); }
 .metric-val.sp-val { color: var(--spec-text); }
-.metric-lbl { font-size: 12.5px; color: var(--mute); line-height: 1.3; }
+.metric-lbl { font-size: 12px; color: var(--mute); line-height: 1.3; }
 
 /* Sticky Smartphone-First Filter Bar */
 .controls-sticky {
@@ -287,29 +404,32 @@ a { color: var(--accent-text); }
   top: 0;
   z-index: 40;
   margin-inline: calc(-1 * var(--pad-x));
-  padding: 10px var(--pad-x) 10px;
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border-bottom: 1px solid var(--hair);
+  padding: 10px var(--pad-x);
+  background: var(--glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-top: 1px solid var(--card-border);
+  border-bottom: 1px solid var(--card-border);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
 }
-.controls-inner { max-width: 1180px; margin: 0 auto; }
+.controls-inner { max-width: 1220px; margin: 0 auto; }
 .search-row { display: flex; gap: 8px; align-items: center; }
 .search-wrap { position: relative; flex: 1 1 auto; min-width: 0; }
 .search-input {
   width: 100%;
   height: 42px;
-  padding: 0 36px 0 12px;
+  padding: 0 36px 0 13px;
   font-family: inherit;
   font-size: 16px;
   color: var(--ink);
-  background: var(--surface);
+  background: var(--paper);
   border: 1px solid var(--hair);
-  border-radius: 6px;
+  border-radius: 9px;
   outline: none;
   -webkit-appearance: none;
 }
-.search-input:focus { border-color: var(--accent); background: var(--paper); }
+.search-input::placeholder { color: var(--mute); }
+.search-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
 .search-clear {
   position: absolute;
   right: 4px;
@@ -320,7 +440,7 @@ a { color: var(--accent-text); }
   border: none;
   background: transparent;
   color: var(--mute);
-  font-size: 18px;
+  font-size: 19px;
   line-height: 1;
   cursor: pointer;
   display: none;
@@ -331,7 +451,7 @@ a { color: var(--accent-text); }
   height: 42px;
   padding: 0 12px;
   border: 1px solid var(--hair);
-  border-radius: 6px;
+  border-radius: 9px;
   background: var(--paper);
   color: var(--ink);
   font-family: inherit;
@@ -356,6 +476,21 @@ a { color: var(--accent-text); }
   font-family: 'JetBrains Mono', monospace;
   font-size: 11px;
 }
+.sticky-theme-btn {
+  height: 42px;
+  padding: 0 11px;
+  border: 1px solid var(--hair);
+  border-radius: 9px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.sticky-theme-btn:hover { border-color: var(--accent); color: var(--accent-text); }
 
 .pill-strip {
   display: flex;
@@ -381,9 +516,9 @@ a { color: var(--accent-text); }
   transition: background 0.12s, border-color 0.12s, color 0.12s;
   flex: 0 0 auto;
 }
-.pill:hover { border-color: var(--ink); color: var(--ink); }
-.pill.active { background: var(--ink); border-color: var(--ink); color: #fff; }
-.pill.active .pill-cnt { color: #CBD5E1; }
+.pill:hover { border-color: var(--accent); color: var(--ink); }
+.pill.active { background: var(--pill-active-bg); border-color: var(--pill-active-bg); color: var(--pill-active-ink); }
+.pill.active .pill-cnt { color: rgba(255, 255, 255, 0.8); }
 .pill-cnt {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 11.5px;
@@ -398,33 +533,33 @@ a { color: var(--accent-text); }
   align-items: center;
 }
 .flt-select {
-  height: 36px;
+  height: 37px;
   padding: 0 10px;
   border: 1px solid var(--hair);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--paper);
   color: var(--ink);
   font-family: inherit;
   font-size: 13.5px;
   max-width: 100%;
-  flex: 1 1 160px;
-  min-width: 140px;
+  flex: 1 1 180px;
+  min-width: 150px;
 }
 .flt-select:focus { border-color: var(--accent); outline: none; }
 .reset-btn {
-  height: 36px;
-  padding: 0 12px;
+  height: 37px;
+  padding: 0 13px;
   border: 1px solid var(--hair);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--surface);
-  color: var(--mute);
+  color: var(--ink2);
   font-family: inherit;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
 }
-.reset-btn:hover { border-color: var(--ink); color: var(--ink); }
+.reset-btn:hover { border-color: var(--accent); color: var(--accent-text); }
 
 .status-bar {
   display: flex;
@@ -440,32 +575,47 @@ a { color: var(--accent-text); }
 .jump-link {
   color: var(--accent-text);
   text-decoration: none;
-  font-weight: 500;
-  border-bottom: 1px solid transparent;
+  font-weight: 600;
 }
-.jump-link:hover { border-bottom-color: var(--accent); }
+.jump-link:hover { text-decoration: underline; }
 
-/* Legend */
-.legend-bar {
+/* Alphabet Quick-Jump Bar */
+.alpha-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 20px;
-  padding: 12px 0 0;
-  font-size: 12.5px;
-  color: var(--mute);
+  gap: 4px;
+  margin: 14px 0 4px;
+  padding: 10px 12px;
+  background: var(--paper);
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  box-shadow: var(--card-shadow);
 }
-.legend-bar code {
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+.alpha-btn {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 7px;
+  border: 1px solid var(--hair-soft);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink2);
+  font-family: 'JetBrains Mono', monospace;
   font-size: 12px;
-  color: var(--ink);
+  font-weight: 600;
+  cursor: pointer;
 }
+.alpha-btn:hover { border-color: var(--accent); color: var(--accent-text); }
+.alpha-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.alpha-btn.disabled { opacity: 0.32; cursor: default; pointer-events: none; }
 
-/* Distribution Chart (Responsive Editorial Horizontal Bars) */
+/* Distribution Chart Card */
 .chart-box {
-  margin-top: 24px;
-  border-top: 1px solid var(--hair);
-  border-bottom: 1px solid var(--hair-soft);
-  padding: 14px 0 16px;
+  margin-top: 16px;
+  background: var(--paper);
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  padding: 14px 18px;
+  box-shadow: var(--card-shadow);
 }
 .chart-summary {
   list-style: none;
@@ -475,7 +625,7 @@ a { color: var(--accent-text); }
   justify-content: space-between;
   gap: 12px;
   font-weight: 700;
-  font-size: 16px;
+  font-size: 15.5px;
   color: var(--ink);
 }
 .chart-summary::-webkit-details-marker { display: none; }
@@ -505,11 +655,11 @@ a { color: var(--accent-text); }
   text-overflow: ellipsis;
 }
 .bar-item.is-primary .bar-label { font-weight: 600; }
-.bar-track { height: 20px; background: var(--surface); border-radius: 2px; overflow: hidden; }
-.bar-fill { height: 100%; background: #64748B; border-radius: 2px; min-width: 4px; }
+.bar-track { height: 18px; background: var(--surface); border: 1px solid var(--hair-soft); border-radius: 4px; overflow: hidden; }
+.bar-fill { height: 100%; background: #64748B; border-radius: 3px; min-width: 4px; }
 .bar-item.is-primary .bar-fill { background: var(--accent); }
 .bar-item.is-le .bar-fill { background: var(--accent-2); }
-.bar-item.is-glow .bar-fill { background: #059669; }
+.bar-item.is-glow .bar-fill { background: #10B981; }
 .bar-val {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 13px;
@@ -519,33 +669,70 @@ a { color: var(--accent-text); }
 .bar-item.is-primary .bar-val { color: var(--accent-text); }
 .bar-item.is-le .bar-val { color: var(--accent-2-text); }
 
-/* Inline typographic tags (funko_pop_153.html signature style) */
-.tag {
-  font-size: 12px;
+/* Badges & Compact Inline Tags */
+.chip-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
   font-weight: 600;
-  margin-left: 5px;
+  line-height: 1.4;
   white-space: nowrap;
+  border: 1px solid var(--hair-soft);
+  background: var(--surface);
+  color: var(--ink2);
 }
-.tag::before { content: "· "; color: var(--mute); font-weight: 400; }
-.tag-chase, .tag-le { color: var(--accent-2-text); }
-.tag-glow, .tag-photo, .tag-live { color: var(--glow-text); }
-.tag-spec, .tag-series { color: var(--spec-text); }
-.tag-cobalt { color: var(--accent-text); }
-.tag-mute { color: var(--mute); font-weight: 400; }
+.chip-box {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+  font-weight: 700;
+}
+.chip-sku {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  cursor: pointer;
+}
+.chip-sku:hover { border-color: var(--accent); color: var(--accent-text); }
+.chip-series { cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.chip-series:hover { border-color: var(--accent); color: var(--accent-text); }
+.chip-le { background: var(--accent-2-bg); border-color: var(--accent-2-border); color: var(--accent-2-text); }
+.chip-glow { background: var(--glow-bg); border-color: var(--glow-border); color: var(--glow-text); }
+.chip-spec { background: var(--spec-bg); border-color: var(--spec-border); color: var(--spec-text); }
+.chip-ean { background: var(--accent-bg); border-color: var(--accent-border); color: var(--accent-text); }
+
+.tag {
+  display: inline-block;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 5px;
+  margin: 2px 4px 0 0;
+  white-space: nowrap;
+  background: var(--surface);
+  border: 1px solid var(--hair-soft);
+  color: var(--ink2);
+}
+.tag-chase, .tag-le { background: var(--accent-2-bg); border-color: var(--accent-2-border); color: var(--accent-2-text); }
+.tag-glow, .tag-photo, .tag-live { background: var(--glow-bg); border-color: var(--glow-border); color: var(--glow-text); }
+.tag-spec, .tag-series { background: var(--spec-bg); border-color: var(--spec-border); color: var(--spec-text); }
+.tag-cobalt { background: var(--accent-bg); border-color: var(--accent-border); color: var(--accent-text); }
+.tag-mute { color: var(--mute); font-weight: 500; }
 .item-kind {
   font-family: 'Playfair Display', Georgia, serif;
   font-style: italic;
   font-size: 13.5px;
-  color: var(--ink2);
+  color: var(--mute);
   margin-left: 4px;
 }
 
-/* Fullscreen Lightbox */
+/* Lightbox, Toast, Back-to-top */
 .lightbox {
   position: fixed;
   inset: 0;
   z-index: 100;
-  background: rgba(15, 23, 42, 0.9);
+  background: rgba(10, 15, 28, 0.92);
   display: none;
   flex-direction: column;
   align-items: center;
@@ -555,15 +742,18 @@ a { color: var(--accent-text); }
 .lightbox.open { display: flex; }
 .lightbox img {
   max-width: 96vw;
-  max-height: 80vh;
+  max-height: 78vh;
   object-fit: contain;
   background: #fff;
-  border-radius: 4px;
+  border-radius: 8px;
+  padding: 6px;
 }
 .lb-bar {
   margin-top: 12px;
   display: flex;
-  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 12px;
   align-items: center;
   color: #fff;
   font-size: 13px;
@@ -571,8 +761,8 @@ a { color: var(--accent-text); }
 .lb-btn {
   padding: 8px 14px;
   border: 1px solid rgba(255,255,255,0.35);
-  border-radius: 6px;
-  background: rgba(255,255,255,0.12);
+  border-radius: 7px;
+  background: rgba(255,255,255,0.14);
   color: #fff;
   font-family: inherit;
   font-size: 13px;
@@ -580,27 +770,68 @@ a { color: var(--accent-text); }
   cursor: pointer;
   text-decoration: none;
 }
+.toast {
+  position: fixed;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%) translateY(20px);
+  z-index: 110;
+  background: #0F172A;
+  color: #F8FAFC;
+  border: 1px solid #334155;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.3);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.top-fab {
+  position: fixed;
+  right: 16px;
+  bottom: 20px;
+  z-index: 80;
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.22);
+  cursor: pointer;
+  display: none;
+}
+.top-fab.show { display: inline-flex; align-items: center; }
 
 .empty-filter {
   display: none;
   text-align: center;
-  padding: 36px 16px;
-  border-top: 1px solid var(--hair);
-  border-bottom: 1px solid var(--hair);
+  padding: 36px 18px;
+  background: var(--paper);
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
   color: var(--mute);
-  margin-top: 20px;
+  margin-top: 16px;
 }
 
 /* Smartphone Overrides */
 @media screen and (max-width: 719px) {
-  body { padding: 18px 14px 64px; }
-  .controls-sticky { margin-inline: -14px; padding: 8px 14px 8px; }
-  .hero { grid-template-columns: 1fr; gap: 10px; padding-bottom: 16px; }
+  body { padding: 12px 10px 72px; }
+  .hero-card { padding: 14px 14px 14px; border-radius: 12px; }
+  .controls-sticky { margin-inline: -10px; padding: 8px 10px; }
+  .hero { grid-template-columns: 1fr; gap: 8px; padding-bottom: 12px; }
   .hero-num-wrap { text-align: left; display: flex; align-items: baseline; gap: 10px; }
-  .hero-num { font-size: 46px; }
+  .hero-num { font-size: 42px; }
   .hero-num-cap { margin-top: 0; }
-  .metrics-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; padding: 12px 0 14px; }
-  .metric-val { font-size: 19px; }
+  .metrics-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding-top: 12px; }
+  .metric-item { padding: 8px 10px; }
+  .metric-val { font-size: 18px; }
   .filter-toggle-btn { display: inline-flex; }
   .pill-strip { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-bottom: 2px; }
   .pill-strip::-webkit-scrollbar { display: none; }
@@ -608,6 +839,9 @@ a { color: var(--accent-text); }
   .extra-filters.open { display: grid; grid-template-columns: 1fr; gap: 8px; }
   .flt-select { font-size: 16px; height: 40px; width: 100%; }
   .reset-btn { height: 40px; width: 100%; }
+  .alpha-bar { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding: 8px; }
+  .alpha-bar::-webkit-scrollbar { display: none; }
+  .alpha-btn { flex: 0 0 auto; }
 }
 @media screen and (max-width: 520px) {
   .bar-item { grid-template-columns: minmax(0, 1fr) 44px; gap: 2px 8px; }
@@ -758,7 +992,6 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
     if (hasEta) flags |= 128;
     if (cleanExcl) flags |= 256;
 
-    // Build compact meta only if non-empty fields exist
     const meta = {};
     if (imgs.length > 0) meta.im = imgs;
     if (srcIdxs.length > 0) meta.sr = srcIdxs;
@@ -803,7 +1036,6 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
     }
   }
 
-  // Sort Limited Editions: named first, then by quarter asc, then box asc, then SKU asc
   limitedRows.sort((a, b) => {
     if (a.hasName !== b.hasName) return a.hasName ? -1 : 1;
     if (a.quarter !== b.quarter) {
@@ -817,7 +1049,6 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
     return a.sku - b.sku;
   });
 
-  // Sort compact rows default: photos desc, named desc, sku desc
   rows.sort((a, b) => {
     const pa = a[7] & 1 ? 1 : 0;
     const pb = b[7] & 1 ? 1 : 0;
@@ -828,7 +1059,6 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
     return b[0] - a[0];
   });
 
-  // Build Source Distribution Bar Chart (matches funko_pop_153.html horizontal bar aesthetic!)
   const chartBars = [];
   const sortedSources = Array.from(sourceCounts.entries()).sort((a, b) => b[1] - a[1]);
   for (let i = 0; i < sortedSources.length && chartBars.length < 9; i++) {
@@ -884,7 +1114,7 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
         <td class="num-cell${lr.box ? "" : " muted-num"}">${lr.box ? `#${escHtml(lr.box)}` : "б/н"}</td>
         <td class="name-cell"><strong>${escHtml(lr.title)}</strong></td>
         <td class="tier-cell"><span class="${lr.tierCls}">${escHtml(lr.tierLabel)}</span></td>
-        <td class="tags-cell">${tags.length ? tags.join(" ") : "—"}</td>
+        <td class="tags-cell">${tags.length ? tags.join("") : "—"}</td>
         <td class="sku-cell"><a href="#catalog" class="le-sku-link" data-jump-sku="${lr.sku}">${lr.sku}</a></td>
       </tr>`;
     })
@@ -906,60 +1136,54 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Полная база Funko 404 — ${active404} позиций</title>
+${THEME_INIT_SCRIPT}
 ${GOOGLE_FONTS_LINK}
 <style>
 ${SHARED_EDITORIAL_CSS}
 
-/* Full-bleed Limited Edition Band (funko_pop_153.html) */
-.full-bleed {
-  margin-inline: calc(-1 * var(--pad-x));
-  padding: 26px var(--pad-x) 30px;
-}
+/* Limited Edition Card Band */
 .le-band {
-  margin-top: 24px;
+  margin-top: 16px;
   background: var(--band);
-  border-top: 1px solid var(--hair);
-  border-bottom: 1px solid var(--hair);
+  border: 1px solid var(--card-border);
+  border-top: 3px solid var(--accent-2);
+  border-radius: 14px;
+  padding: 18px 20px 20px;
+  box-shadow: var(--card-shadow);
 }
-.le-inner { max-width: 1180px; margin: 0 auto; }
-.le-head-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 8px 16px;
-}
-.le-controls { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 14px; }
+.le-controls { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 14px; }
 .le-btn {
-  padding: 5px 11px;
+  padding: 6px 12px;
   border: 1px solid var(--hair);
   border-radius: 999px;
   background: var(--paper);
   color: var(--ink2);
   font-family: inherit;
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
 }
 .le-btn.active { background: var(--accent-2); border-color: var(--accent-2); color: #fff; }
-.table-wrap { width: 100%; overflow-x: auto; }
-table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-align: left; }
+.table-wrap { width: 100%; overflow-x: auto; background: var(--paper); border: 1px solid var(--card-border); border-radius: 10px; padding: 0 12px; }
+table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text-align: left; }
 .le-table thead th {
   font-family: 'JetBrains Mono', monospace;
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
   color: var(--mute);
-  padding: 8px 10px 8px 0;
-  border-bottom: 2px solid var(--ink);
+  padding: 10px 10px 10px 0;
+  border-bottom: 1.5px solid var(--hair);
 }
 .le-table tbody td {
-  padding: 8px 10px 8px 0;
-  border-bottom: 1px solid var(--hair);
-  vertical-align: top;
+  padding: 9px 10px 9px 0;
+  border-bottom: 1px solid var(--hair-soft);
+  vertical-align: middle;
   color: var(--ink);
 }
+.le-table tbody tr:last-child td { border-bottom: none; }
 .le-table tbody tr { cursor: pointer; }
-.le-table tbody tr:hover { background: rgba(255, 255, 255, 0.55); }
+.le-table tbody tr:hover { background: var(--surface); }
 .le-table.hide-unnamed tr.le-unnamed { display: none; }
 .q-cell, .num-cell, .sku-cell {
   font-family: 'JetBrains Mono', monospace;
@@ -967,33 +1191,28 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
   white-space: nowrap;
 }
 .q-cell { color: var(--mute); }
-.num-cell { font-weight: 600; color: var(--accent-text); }
+.num-cell { font-weight: 700; color: var(--accent-text); }
 .muted-num { color: var(--mute) !important; font-weight: 400 !important; }
 .sku-cell { text-align: right; padding-right: 0 !important; }
 .le-table thead th:last-child { text-align: right; padding-right: 0; }
-.le-sku-link { color: var(--accent-text); text-decoration: none; font-weight: 600; }
-.tier-cell { white-space: nowrap; font-size: 12.5px; font-weight: 600; }
+.le-sku-link { color: var(--accent-text); text-decoration: none; font-weight: 700; }
+.tier-cell { white-space: nowrap; font-size: 12.5px; font-weight: 700; }
 .tier-ultra { color: var(--accent-2-text); }
 .tier-elite { color: var(--spec-text); }
 .tier-supreme { color: var(--ink2); }
-.tags-cell .tag { margin-left: 0; margin-right: 6px; }
-.tags-cell .tag::before { content: ""; }
 
-/* Open Multi-Column Series Grid (0 boxed cards, funko_pop_153.html style) */
-.catalog-sec { margin-top: 28px; }
+/* Series Cards Grid (Clearly Separated Cards on Canvas) */
+.catalog-sec { margin-top: 20px; }
 .sec-head-row {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  padding-bottom: 10px;
-  border-bottom: 2px solid var(--ink);
-  margin-bottom: 20px;
+  margin-bottom: 12px;
 }
-.sec-head-row h2 { margin: 0; }
 .sec-total {
   font-family: 'JetBrains Mono', monospace;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--mute);
   white-space: nowrap;
@@ -1001,87 +1220,125 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
 .series-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 28px 40px;
+  gap: 16px;
+  align-items: start;
 }
 .series-grid.flat-mode {
-  grid-template-columns: minmax(0, 920px);
-  gap: 0;
+  grid-template-columns: 1fr;
+  gap: 10px;
 }
 .series-group {
-  border-top: 1px solid var(--hair);
-  padding-top: 12px;
+  background: var(--paper);
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
   min-width: 0;
 }
 .series-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 8px;
+  padding: 11px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--hair-soft);
 }
-.series-head h3 { overflow-wrap: break-word; min-width: 0; }
+.series-head h3 { overflow-wrap: break-word; min-width: 0; font-size: 15px; }
 .series-cnt {
   font-family: 'JetBrains Mono', monospace;
   font-size: 12px;
-  color: var(--mute);
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-bg);
+  color: var(--accent-text);
+  border: 1px solid var(--accent-border);
   white-space: nowrap;
 }
 .leak-list { list-style: none; margin: 0; padding: 0; }
 .leak-item { border-bottom: 1px solid var(--hair-soft); }
 .leak-item:last-child { border-bottom: none; }
+
+/* Flat mode renders each figure as its own distinct card */
+.flat-card {
+  background: var(--paper);
+  border: 1px solid var(--card-border);
+  border-radius: 11px;
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+}
 .leak-row {
   display: grid;
-  grid-template-columns: 54px minmax(0, 1fr) auto;
-  gap: 8px;
-  align-items: baseline;
-  padding: 8px 0;
-  font-size: 14.5px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 10px;
+  align-items: center;
+  padding: 10px 14px;
+  font-size: 14px;
   line-height: 1.4;
   cursor: pointer;
+  transition: background 0.12s ease;
 }
 .leak-row.has-thumb {
-  grid-template-columns: 42px 52px minmax(0, 1fr) auto;
-  align-items: center;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
 }
 .leak-row:hover { background: var(--surface); }
 .row-thumb {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   object-fit: contain;
-  background: #fff;
+  background: var(--img-stage);
   border: 1px solid var(--hair-soft);
-  border-radius: 3px;
+  border-radius: 6px;
   padding: 2px;
 }
-.item-box {
+.item-main { color: var(--ink); overflow-wrap: break-word; min-width: 0; }
+.row-title-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.row-box-pill {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
   color: var(--accent-text);
   white-space: nowrap;
 }
-.item-main { color: var(--ink); overflow-wrap: break-word; min-width: 0; }
+.row-box-pill.muted {
+  background: var(--surface);
+  border-color: var(--hair-soft);
+  color: var(--mute);
+  font-weight: 500;
+}
 .unnamed-lbl { color: var(--mute); font-weight: 400; }
+.row-tags { margin-top: 3px; line-height: 1.3; }
+.row-series-sub {
+  font-size: 12px;
+  color: var(--mute);
+  margin-top: 3px;
+}
+.item-sku-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  white-space: nowrap;
+}
 .item-sku {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 12px;
+  font-weight: 600;
   color: var(--mute);
-  white-space: nowrap;
 }
-.row-series-sub {
-  display: block;
-  font-size: 12px;
-  color: var(--mute);
-  margin-top: 1px;
-}
+.row-caret { font-size: 11px; color: var(--mute); }
 
 /* Inline Detail Drawer on Tap */
 .detail-drawer {
   background: var(--surface);
   border-top: 1px solid var(--hair-soft);
   border-left: 3px solid var(--accent);
-  padding: 12px 12px 14px;
-  margin-bottom: 6px;
+  padding: 12px 14px 14px;
 }
 .drawer-photos {
   display: flex;
@@ -1094,33 +1351,63 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
 }
 .drawer-photo-btn {
   flex: 0 0 auto;
-  width: 96px;
-  height: 96px;
+  width: 92px;
+  height: 92px;
   border: 1px solid var(--hair);
-  border-radius: 4px;
-  background: #fff;
+  border-radius: 7px;
+  background: var(--img-stage);
   padding: 4px;
   cursor: pointer;
 }
 .drawer-photo-btn img { width: 100%; height: 100%; object-fit: contain; }
 .drawer-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 6px 14px;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  gap: 8px 12px;
   font-size: 12.5px;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
-.dg-item span { display: block; font-size: 11px; color: var(--mute); text-transform: uppercase; letter-spacing: 0.02em; }
+.dg-item span { display: block; font-size: 10.5px; color: var(--mute); text-transform: uppercase; letter-spacing: 0.03em; }
 .dg-item strong { color: var(--ink); font-family: 'JetBrains Mono', monospace; font-size: 12.5px; word-break: break-word; }
 .dg-item strong.txt { font-family: inherit; font-weight: 600; }
-.drawer-links { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 13px; }
+.dg-copy { cursor: pointer; }
+.dg-copy:hover { color: var(--accent-text); }
+.drawer-links { display: flex; flex-wrap: wrap; gap: 7px; font-size: 12.5px; }
 .drawer-link {
-  color: var(--accent-text);
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--hair);
+  background: var(--paper);
+  color: var(--ink);
   text-decoration: none;
   font-weight: 600;
-  border-bottom: 1px solid var(--hair);
 }
-.drawer-link:hover { border-bottom-color: var(--accent); }
+.drawer-link:hover { border-color: var(--accent); color: var(--accent-text); }
+.drawer-link.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+.more-in-ser {
+  padding: 8px 14px;
+  background: var(--surface);
+  border-top: 1px solid var(--hair-soft);
+  font-size: 12px;
+  color: var(--mute);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.more-ser-btn {
+  border: 1px solid var(--hair);
+  background: var(--paper);
+  color: var(--accent-text);
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
 
 /* Pagination */
 .pager {
@@ -1128,43 +1415,41 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
   justify-content: center;
   flex-wrap: wrap;
   gap: 10px;
-  margin-top: 24px;
-  padding-top: 18px;
-  border-top: 1px solid var(--hair);
+  margin-top: 20px;
 }
 .pager-btn {
   padding: 10px 20px;
-  border: 1px solid var(--ink);
-  border-radius: 6px;
-  background: var(--paper);
-  color: var(--ink);
+  border: 1px solid var(--accent);
+  border-radius: 9px;
+  background: var(--accent);
+  color: #fff;
   font-family: inherit;
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
 }
-.pager-btn:hover { background: var(--ink); color: #fff; }
-.pager-btn.sec { border-color: var(--hair); color: var(--mute); }
-.pager-btn.sec:hover { border-color: var(--ink); color: var(--ink); background: var(--surface); }
+.pager-btn:hover { opacity: 0.92; }
+.pager-btn.sec { border-color: var(--hair); background: var(--paper); color: var(--ink); }
+.pager-btn.sec:hover { border-color: var(--accent); color: var(--accent-text); }
 
 @media screen and (max-width: 960px) {
-  .series-grid { grid-template-columns: 1fr; gap: 22px; }
+  .series-grid { grid-template-columns: 1fr; gap: 14px; }
 }
 @media screen and (max-width: 719px) {
-  .full-bleed { margin-inline: -14px; padding: 20px 14px 24px; }
-  /* Convert LE table into clean stacked mobile rows — zero horizontal overflow */
+  .le-band { padding: 14px 12px 14px; border-radius: 12px; }
+  .table-wrap { padding: 0 10px; }
   .le-table thead { display: none; }
   .le-table, .le-table tbody, .le-table tr, .le-table td { display: block; width: 100%; }
   .le-table tr {
-    padding: 9px 0;
-    border-bottom: 1px solid var(--hair);
+    padding: 10px 0;
+    border-bottom: 1px solid var(--hair-soft);
     display: flex;
     flex-wrap: wrap;
-    gap: 2px 10px;
+    gap: 3px 10px;
     align-items: baseline;
   }
   .le-table tbody td { border: none; padding: 0; width: auto; }
-  .le-table .name-cell { flex: 1 0 100%; order: 2; font-size: 14.5px; margin: 2px 0; }
+  .le-table .name-cell { flex: 1 0 100%; order: 2; font-size: 14px; margin: 2px 0; }
   .le-table .num-cell { order: 1; }
   .le-table .q-cell { order: 1; }
   .le-table .sku-cell { order: 1; margin-left: auto; text-align: right; }
@@ -1172,51 +1457,54 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
   .le-table .tags-cell { order: 4; }
 }
 @media screen and (max-width: 520px) {
-  .leak-row { grid-template-columns: 48px minmax(0, 1fr) auto; gap: 6px; padding: 10px 0; }
-  .leak-row.has-thumb { grid-template-columns: 38px 46px minmax(0, 1fr) auto; }
-  .row-thumb { width: 36px; height: 36px; }
-  .item-main { font-size: 14px; }
+  .leak-row { padding: 10px 12px; }
   .drawer-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 </style>
 </head>
 <body>
 <div class="page">
-  <header class="hero">
-    <div>
-      <h1>Полная база Funko 404</h1>
-      <p class="hero-deck">Все скрытые 404-карточки в диапазоне SKU ${escHtml(rangeStr)} с расшифровкой по 10 базам EAN, номерами коробок, лимитками и официальными фото. Нажми на любую строку, чтобы открыть фото, EAN и ссылки.</p>
-      <div class="hero-meta">
-        <span>Актуальность: ${escHtml(updatedAtStr)}</span>
-        <span>Расшифровано по EAN: ${eanDecodedCount}</span>
-        <span>С датой ETA: ${etaCount}</span>
-        <span>Вышли на сайт: ${wentLiveCount}</span>
+  <header class="hero-card">
+    <div class="hero-top-bar">
+      <span class="hero-kicker">FUNKO 404 MONITOR · ПОЛНАЯ БАЗА (10 БАЗ EAN)</span>
+      <button type="button" class="theme-btn" data-theme-toggle>Тема: Светлая</button>
+    </div>
+    <div class="hero">
+      <div>
+        <h1>Полная база Funko 404</h1>
+        <p class="hero-deck">Все скрытые 404-карточки в диапазоне SKU ${escHtml(rangeStr)} с расшифровкой по 10 базам EAN, номерами коробок, лимитками и официальными фото. Нажми на любую позицию, чтобы открыть фото, EAN и ссылки.</p>
+        <div class="hero-meta">
+          <span>Актуальность: ${escHtml(updatedAtStr)}</span>
+          <span>Расшифровано по EAN: ${eanDecodedCount}</span>
+          <span>С датой ETA: ${etaCount}</span>
+          <span>Вышли на сайт: ${wentLiveCount}</span>
+        </div>
+      </div>
+      <div class="hero-num-wrap">
+        <span class="hero-num">${active404}</span>
+        <span class="hero-num-cap">активных 404 позиций</span>
       </div>
     </div>
-    <div class="hero-num-wrap">
-      <span class="hero-num">${active404}</span>
-      <span class="hero-num-cap">активных 404 позиций</span>
+
+    <div class="metrics-strip">
+      <div class="metric-item">
+        <span class="metric-val ch-val">${namedCount}</span>
+        <span class="metric-lbl">С именем (Funko + 10 баз EAN)</span>
+      </div>
+      <div class="metric-item">
+        <span class="metric-val gw-val">${photoCount}</span>
+        <span class="metric-lbl">С официальными фото</span>
+      </div>
+      <div class="metric-item">
+        <span class="metric-val le-val">${limitedCount}</span>
+        <span class="metric-lbl">Limited Edition (${limitedNamedCount} с именем)</span>
+      </div>
+      <div class="metric-item">
+        <span class="metric-val sp-val">${chaseCount} / ${glowCount} / ${flockedCount}</span>
+        <span class="metric-lbl">Chase / Glow / Flocked</span>
+      </div>
     </div>
   </header>
-
-  <div class="metrics-strip">
-    <div class="metric-item">
-      <span class="metric-val ch-val">${namedCount}</span>
-      <span class="metric-lbl">С именем (Funko + 10 баз EAN)</span>
-    </div>
-    <div class="metric-item">
-      <span class="metric-val gw-val">${photoCount}</span>
-      <span class="metric-lbl">С официальными фото</span>
-    </div>
-    <div class="metric-item">
-      <span class="metric-val le-val">${limitedCount}</span>
-      <span class="metric-lbl">Limited Edition (${limitedNamedCount} с именем)</span>
-    </div>
-    <div class="metric-item">
-      <span class="metric-val sp-val">${chaseCount} / ${glowCount} / ${flockedCount}</span>
-      <span class="metric-lbl">Chase / Glow / Flocked</span>
-    </div>
-  </div>
 
   <section class="controls-sticky">
     <div class="controls-inner">
@@ -1226,6 +1514,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
           <button type="button" id="searchClear" class="search-clear" aria-label="Очистить поиск">×</button>
         </div>
         <button type="button" id="filterToggle" class="filter-toggle-btn">Фильтры <span id="filterDot" class="filter-dot" style="display:none">0</span></button>
+        <button type="button" class="sticky-theme-btn" data-theme-toggle title="Переключить тему">Тёмная</button>
       </div>
       <div class="pill-strip" id="filterTabs">
         <button type="button" class="pill${initialTab === "all" ? " active" : ""}" data-tab="all">Все 404 <span class="pill-cnt">${active404}</span></button>
@@ -1243,26 +1532,22 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
         <select id="seriesSelect" class="flt-select" aria-label="Фильтр по серии"></select>
         <select id="sourceSelect" class="flt-select" aria-label="Фильтр по источнику"></select>
         <select id="sortSelect" class="flt-select" aria-label="Вид и сортировка">
-          <option value="grouped">По сериям (как каталог)</option>
-          <option value="photos">Сначала с фото, затем с именем</option>
-          <option value="sku_desc">Новые SKU сверху (убывание)</option>
-          <option value="sku_asc">Старые SKU сверху (возрастание)</option>
-          <option value="box_asc">По номеру коробки (#)</option>
-          <option value="eta_asc">По дате релиза / ETA</option>
+          <option value="grouped_alpha">По сериям (алфавит A–Z)</option>
+          <option value="grouped_rich">По сериям (сначала с фото и именами)</option>
+          <option value="photos">Списком: сначала с фото и именем</option>
+          <option value="sku_desc">Списком: новые SKU сверху</option>
+          <option value="sku_asc">Списком: старые SKU сверху</option>
+          <option value="box_asc">Списком: по номеру коробки (#)</option>
+          <option value="eta_asc">Списком: по дате релиза / ETA</option>
         </select>
         <button type="button" id="resetFilters" class="reset-btn">Сбросить</button>
       </div>
       <div class="status-bar">
         <span id="shownInfo">Загрузка базы...</span>
-        <span>${limitedRows.length > 0 ? `<a href="#sec-le" class="jump-link">К Limited Edition (${limitedRows.length})</a> · ` : ""}<a href="#catalog" class="jump-link">К каталогу</a></span>
+        <span>${limitedRows.length > 0 ? `<a href="#sec-le" class="jump-link">Limited Edition (${limitedRows.length})</a> · ` : ""}<a href="#catalog" class="jump-link">К каталогу</a></span>
       </div>
     </div>
   </section>
-
-  <div class="legend-bar">
-    <span>Формат строки: <code>#номер</code> <strong>Название</strong> · особенности · <code>SKU</code> (нажми на строку для деталей и фото)</span>
-    <span><code>б/н</code> — номер коробки ещё не присвоен</span>
-  </div>
 
   ${
     chartBars.length > 0
@@ -1278,36 +1563,32 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
 
   ${
     limitedRows.length > 0
-      ? `<section id="sec-le" class="full-bleed le-band">
-          <div class="le-inner">
-            <details open id="leDetails">
-              <summary class="chart-summary">
-                <div class="le-head-row">
-                  <h2>Limited Edition — ${limitedRows.length} позиций</h2>
-                </div>
-                <span class="chart-summary-hint">${limitedNamedCount} с именем</span>
-              </summary>
-              <div class="le-controls">
-                <button type="button" class="le-btn active" id="leNamedBtn">Только с именем (${limitedNamedCount})</button>
-                <button type="button" class="le-btn" id="leAllBtn">Все лимитки (${limitedRows.length})</button>
-              </div>
-              <div class="table-wrap">
-                <table class="le-table hide-unnamed" id="leTable">
-                  <thead>
-                    <tr>
-                      <th>Квартал</th>
-                      <th>Коробка</th>
-                      <th>Фигурка</th>
-                      <th>Тир</th>
-                      <th>Особенности</th>
-                      <th>SKU</th>
-                    </tr>
-                  </thead>
-                  <tbody>${leTableRowsHtml}</tbody>
-                </table>
-              </div>
-            </details>
-          </div>
+      ? `<section id="sec-le" class="le-band">
+          <details id="leDetails">
+            <summary class="chart-summary">
+              <h2>Limited Edition — ${limitedRows.length} позиций</h2>
+              <span class="chart-summary-hint">${limitedNamedCount} с именем · нажми чтобы раскрыть</span>
+            </summary>
+            <div class="le-controls">
+              <button type="button" class="le-btn active" id="leNamedBtn">Только с именем (${limitedNamedCount})</button>
+              <button type="button" class="le-btn" id="leAllBtn">Все лимитки (${limitedRows.length})</button>
+            </div>
+            <div class="table-wrap">
+              <table class="le-table hide-unnamed" id="leTable">
+                <thead>
+                  <tr>
+                    <th>Квартал</th>
+                    <th>Коробка</th>
+                    <th>Фигурка</th>
+                    <th>Тир</th>
+                    <th>Особенности</th>
+                    <th>SKU</th>
+                  </tr>
+                </thead>
+                <tbody>${leTableRowsHtml}</tbody>
+              </table>
+            </div>
+          </details>
         </section>`
       : ""
   }
@@ -1317,6 +1598,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
       <h2 id="catalogTitle">Каталог 404</h2>
       <span class="sec-total" id="catalogTotal"></span>
     </div>
+    <div class="alpha-bar" id="alphaBar" aria-label="Быстрый переход по алфавиту серий"></div>
     <div class="series-grid" id="catalogGrid"></div>
     <div class="empty-filter" id="emptyFilter">По выбранным фильтрам ничего не найдено. Попробуй сбросить фильтры.</div>
     <div class="pager" id="pager" style="display:none">
@@ -1334,6 +1616,8 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
     <button type="button" id="lbClose" class="lb-btn">Закрыть</button>
   </div>
 </div>
+<div class="toast" id="toast"></div>
+<button type="button" class="top-fab" id="topFab">Наверх</button>
 
 <script>
 (function() {
@@ -1355,6 +1639,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
   var shownInfo = document.getElementById("shownInfo");
   var catalogTitle = document.getElementById("catalogTitle");
   var catalogTotal = document.getElementById("catalogTotal");
+  var alphaBar = document.getElementById("alphaBar");
   var catalogGrid = document.getElementById("catalogGrid");
   var emptyFilter = document.getElementById("emptyFilter");
   var pager = document.getElementById("pager");
@@ -1364,13 +1649,62 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
   var lbImg = document.getElementById("lbImg");
   var lbCap = document.getElementById("lbCap");
   var lbOpen = document.getElementById("lbOpen");
+  var toast = document.getElementById("toast");
+  var topFab = document.getElementById("topFab");
 
   var activeTab = PAYLOAD.initTab || "all";
+  var activeLetter = "";
   var pageLimit = 120;
   var lastMatched = [];
   var openSku = 0;
+  var toastTimer = null;
 
-  // Precompute EAN13 & fast lowercase search index per item
+  function showToast(msg) {
+    toast.textContent = msg;
+    toast.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function() { toast.classList.remove("show"); }, 1800);
+  }
+
+  function syncThemeButtons() {
+    var isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    var btns = document.querySelectorAll("[data-theme-toggle]");
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i];
+      if (b.classList.contains("theme-btn")) b.textContent = isDark ? "Тема: Тёмная" : "Тема: Светлая";
+      else b.textContent = isDark ? "Светлая" : "Тёмная";
+    }
+  }
+  syncThemeButtons();
+  document.addEventListener("click", function(e) {
+    var tb = e.target.closest("[data-theme-toggle]");
+    if (!tb) return;
+    var isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    var next = isDark ? "light" : "dark";
+    if (next === "dark") document.documentElement.setAttribute("data-theme", "dark");
+    else document.documentElement.removeAttribute("data-theme");
+    try { localStorage.setItem("funko_html_theme", next); } catch (_) {}
+    syncThemeButtons();
+  });
+
+  function compareAlpha(a, b) {
+    var sa = String(a || "").trim(), sb = String(b || "").trim();
+    if (sa === sb) return 0;
+    if (!sa || sa === "Без серии") return 1;
+    if (!sb || sb === "Без серии") return -1;
+    var aL = /^[A-Za-zА-Яа-яЁё]/.test(sa), bL = /^[A-Za-zА-Яа-яЁё]/.test(sb);
+    if (aL !== bL) return aL ? -1 : 1;
+    return sa.localeCompare(sb, "en", { numeric: true, sensitivity: "base" });
+  }
+
+  function seriesLetterBucket(name) {
+    var s = String(name || "").trim();
+    if (!s || s === "Без серии") return "—";
+    var ch = s.charAt(0).toUpperCase();
+    if (ch >= "A" && ch <= "Z") return ch;
+    return "0-9";
+  }
+
   function calcEan13(sku) {
     var s = String(sku || "");
     var base = "";
@@ -1413,7 +1747,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
     return "";
   }
 
-  // Build series & source dropdowns from data
+  // Build series & source indexes
   var serCounts = new Array(S.length);
   var serNamed = new Array(S.length);
   for (var i = 0; i < S.length; i++) { serCounts[i] = 0; serNamed[i] = 0; }
@@ -1449,25 +1783,43 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
     SEARCH[i] = parts.join(" ").toLowerCase();
   }
 
-  // Populate series dropdown (named-rich series first, Без серии last)
-  var serIndices = [];
+  // Populate series dropdown STRICTLY A-Z (grouped into named-series A-Z & unnamed-series A-Z)
+  var namedSerIdx = [];
+  var unnamedSerIdx = [];
+  var noSeriesIdx = -1;
   for (var i = 0; i < S.length; i++) {
-    if (serCounts[i] > 0) serIndices.push(i);
+    if (serCounts[i] <= 0) continue;
+    if (S[i] === "Без серии") { noSeriesIdx = i; continue; }
+    if (serNamed[i] > 0) namedSerIdx.push(i);
+    else unnamedSerIdx.push(i);
   }
-  serIndices.sort(function(a, b) {
-    if (S[a] === "Без серии") return 1;
-    if (S[b] === "Без серии") return -1;
-    if (serNamed[b] !== serNamed[a]) return serNamed[b] - serNamed[a];
-    return serCounts[b] - serCounts[a] || S[a].localeCompare(S[b]);
-  });
-  var serHtml = '<option value="">Все серии (' + serIndices.length + ')</option>';
-  for (var i = 0; i < serIndices.length; i++) {
-    var si = serIndices[i];
-    serHtml += '<option value="' + si + '">' + esc(S[si]) + ' (' + serCounts[si] + (serNamed[si] ? ', имён: ' + serNamed[si] : '') + ')</option>';
+  namedSerIdx.sort(function(a, b) { return compareAlpha(S[a], S[b]); });
+  unnamedSerIdx.sort(function(a, b) { return compareAlpha(S[a], S[b]); });
+
+  var totalSerCount = namedSerIdx.length + unnamedSerIdx.length + (noSeriesIdx >= 0 ? 1 : 0);
+  var serHtml = '<option value="">Все серии по алфавиту (' + totalSerCount + ')</option>';
+  if (namedSerIdx.length > 0) {
+    serHtml += '<optgroup label="Серии с именами — по алфавиту (A–Z)">';
+    for (var i = 0; i < namedSerIdx.length; i++) {
+      var si = namedSerIdx[i];
+      serHtml += '<option value="' + si + '">' + esc(S[si]) + ' (' + serCounts[si] + ', имён: ' + serNamed[si] + ')</option>';
+    }
+    serHtml += '</optgroup>';
+  }
+  if (unnamedSerIdx.length > 0) {
+    serHtml += '<optgroup label="Остальные серии без имён — по алфавиту (A–Z)">';
+    for (var i = 0; i < unnamedSerIdx.length; i++) {
+      var si = unnamedSerIdx[i];
+      serHtml += '<option value="' + si + '">' + esc(S[si]) + ' (' + serCounts[si] + ')</option>';
+    }
+    serHtml += '</optgroup>';
+  }
+  if (noSeriesIdx >= 0) {
+    serHtml += '<option value="' + noSeriesIdx + '">Без серии (' + serCounts[noSeriesIdx] + ')</option>';
   }
   seriesSelect.innerHTML = serHtml;
 
-  // Populate source dropdown
+  // Populate source dropdown alphabetically / by count
   var srcIndices = [];
   for (var i = 0; i < R.length; i++) {
     if (srcCounts[i] > 0) srcIndices.push(i);
@@ -1510,14 +1862,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
   }
 
   function renderDrawerHtml(row) {
-    var sku = row[0];
-    var box = row[2];
-    var name = row[3];
-    var eanName = row[4];
-    var ser = S[row[5]];
-    var price = row[6];
-    var fl = row[7];
-    var m = row[8] || {};
+    var sku = row[0], box = row[2], name = row[3], eanName = row[4], ser = S[row[5]], price = row[6], fl = row[7], m = row[8] || {};
     var ean13 = calcEan13(sku);
     var pdp = m.pl || ("https://funko.com/" + sku + ".html");
     var imgs = Array.isArray(m.im) ? m.im : [];
@@ -1532,8 +1877,8 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
     }
 
     html += '<div class="drawer-grid">';
-    html += '<div class="dg-item"><span>SKU / Коды</span><strong>' + sku + ' · FU' + sku + '</strong></div>';
-    if (ean13) html += '<div class="dg-item"><span>EAN-13</span><strong>' + esc(ean13) + '</strong></div>';
+    html += '<div class="dg-item"><span>SKU (нажми скопировать)</span><strong class="dg-copy" data-copy="' + sku + '">' + sku + ' · FU' + sku + '</strong></div>';
+    if (ean13) html += '<div class="dg-item"><span>EAN-13 (копировать)</span><strong class="dg-copy" data-copy="' + esc(ean13) + '">' + esc(ean13) + '</strong></div>';
     if (box) html += '<div class="dg-item"><span>Коробка</span><strong>#' + esc(box) + '</strong></div>';
     if (price) html += '<div class="dg-item"><span>Цена Funko</span><strong>' + esc(price) + '</strong></div>';
     html += '<div class="dg-item"><span>Серия</span><strong class="txt">' + esc(ser) + (m.lc ? ' (' + esc(m.lc) + ')' : '') + '</strong></div>';
@@ -1555,7 +1900,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
     html += '</div>';
 
     html += '<div class="drawer-links">';
-    html += '<a href="' + esc(pdp) + '" target="_blank" rel="noopener" class="drawer-link">' + ((fl & 64) ? 'Открыть на Funko.com' : 'Страница 404') + '</a>';
+    html += '<a href="' + esc(pdp) + '" target="_blank" rel="noopener" class="drawer-link primary">' + ((fl & 64) ? 'Открыть на Funko' : 'Страница 404') + '</a>';
     html += '<a href="' + FUNKO_JSON + sku + '" target="_blank" rel="noopener" class="drawer-link">JSON Funko</a>';
     if (Array.isArray(m.el)) {
       for (var i = 0; i < m.el.length; i++) {
@@ -1566,15 +1911,8 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
     return html;
   }
 
-  function renderRowHtml(row, showSeriesInline) {
-    var sku = row[0];
-    var box = row[2];
-    var name = row[3];
-    var eanName = row[4];
-    var ser = S[row[5]];
-    var price = row[6];
-    var fl = row[7];
-    var m = row[8] || null;
+  function renderRowHtml(row, showSeriesInline, asFlatCard) {
+    var sku = row[0], box = row[2], name = row[3], eanName = row[4], ser = S[row[5]], price = row[6], fl = row[7], m = row[8] || null;
     var title = name || eanName;
     var imgs = m && Array.isArray(m.im) ? m.im : [];
     var hasThumb = imgs.length > 0;
@@ -1594,31 +1932,56 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
       tags.push('<span class="tag tag-cobalt">' + esc(R[m.sr[0]]) + (m.sr.length > 1 ? ' +' + (m.sr.length - 1) : '') + '</span>');
     }
 
-    var boxHtml = box ? '<span class="item-box">#' + esc(box) + '</span>' : '<span class="item-box muted-num">б/н</span>';
+    var boxHtml = box ? '<span class="row-box-pill">#' + esc(box) + '</span>' : '<span class="row-box-pill muted">б/н</span>';
     var titleHtml = title
       ? '<strong>' + esc(title) + '</strong>' + (kindLbl ? ' <span class="item-kind">' + esc(kindLbl) + '</span>' : '')
       : '<span class="unnamed-lbl">Скрытая 404 (имя не раскрыто)</span>';
-    var serSub = showSeriesInline ? '<span class="row-series-sub">' + esc(ser) + '</span>' : '';
+    var serSub = showSeriesInline ? '<div class="row-series-sub">' + esc(ser) + '</div>' : '';
 
-    var html = '<li class="leak-item" data-sku="' + sku + '">';
+    var wrapTag = asFlatCard ? 'div' : 'li';
+    var wrapCls = asFlatCard ? 'flat-card leak-item' : 'leak-item';
+    var html = '<' + wrapTag + ' class="' + wrapCls + '" data-sku="' + sku + '">';
     html += '<div class="leak-row' + (hasThumb ? ' has-thumb' : '') + '" data-toggle-sku="' + sku + '">';
     if (hasThumb) {
       html += '<img class="row-thumb" src="' + esc(thumbUrl(imgs[0], 110)) + '" alt="" loading="lazy" />';
     }
-    html += boxHtml;
-    html += '<span class="item-main">' + titleHtml + (tags.length ? ' ' + tags.join(' ') : '') + serSub + '</span>';
-    html += '<span class="item-sku">' + sku + '</span>';
+    html += '<div class="item-main"><div class="row-title-line">' + boxHtml + '<span>' + titleHtml + '</span></div>' + (tags.length ? '<div class="row-tags">' + tags.join('') + '</div>' : '') + serSub + '</div>';
+    html += '<div class="item-sku-col"><span class="item-sku">' + sku + '</span><span class="row-caret">' + (openSku === sku ? '▲' : '▾') + '</span></div>';
     html += '</div>';
     if (openSku === sku) html += renderDrawerHtml(row);
-    html += '</li>';
+    html += '</' + wrapTag + '>';
     return html;
+  }
+
+  function renderAlphaBar(groups) {
+    var sortMode = sortSelect.value;
+    if (sortMode !== "grouped_alpha" && sortMode !== "grouped_rich") {
+      alphaBar.style.display = "none";
+      return;
+    }
+    var avail = {};
+    for (var i = 0; i < groups.length; i++) {
+      var b = seriesLetterBucket(groups[i].name);
+      avail[b] = (avail[b] || 0) + 1;
+    }
+    var letters = ["", "A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y","Z","0-9"];
+    var out = [];
+    for (var i = 0; i < letters.length; i++) {
+      var L = letters[i];
+      var lbl = L === "" ? "Все" : L;
+      var has = L === "" || avail[L] > 0;
+      out.push('<button type="button" class="alpha-btn' + (activeLetter === L ? ' active' : '') + (!has ? ' disabled' : '') + '" data-letter="' + L + '">' + lbl + '</button>');
+    }
+    alphaBar.innerHTML = out.join("");
+    alphaBar.style.display = "flex";
   }
 
   function updateExtraBadge() {
     var n = 0;
     if (seriesSelect.value !== "") n++;
     if (sourceSelect.value !== "") n++;
-    if (sortSelect.value !== "grouped") n++;
+    if (sortSelect.value !== "grouped_alpha") n++;
+    if (activeLetter !== "") n++;
     filterDot.textContent = String(n);
     filterDot.style.display = n > 0 ? "inline-flex" : "none";
     filterToggle.classList.toggle("has-active", n > 0);
@@ -1634,7 +1997,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
     searchClear.classList.toggle("show", q.length > 0);
     updateExtraBadge();
 
-    var matched = [];
+    var baseMatched = [];
     for (var i = 0; i < D.length; i++) {
       var row = D[i];
       if (!matchesTab(row[7])) continue;
@@ -1644,47 +2007,63 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
         if (!m || !m.sr || m.sr.indexOf(srcVal) === -1) continue;
       }
       if (q && SEARCH[i].indexOf(q) === -1) continue;
-      matched.push(row);
+      baseMatched.push(row);
     }
 
-    lastMatched = matched;
-    catalogTitle.textContent = TAB_TITLES[activeTab] || "Каталог 404";
-    catalogTotal.textContent = matched.length + " шт.";
+    var isGrouped = sortMode === "grouped_alpha" || sortMode === "grouped_rich";
+    var matched = baseMatched;
 
-    if (matched.length === 0) {
-      catalogGrid.innerHTML = "";
-      emptyFilter.style.display = "block";
-      pager.style.display = "none";
-      shownInfo.innerHTML = "Найдено: <strong>0</strong> из <strong>" + D.length + "</strong>";
-      return;
-    }
-    emptyFilter.style.display = "none";
-
-    var shownCount = 0;
-    if (sortMode === "grouped") {
-      catalogGrid.className = "series-grid";
-      var groupsMap = new Map();
-      for (var i = 0; i < matched.length; i++) {
-        var row = matched[i];
+    if (isGrouped) {
+      var allGroupsMap = new Map();
+      for (var i = 0; i < baseMatched.length; i++) {
+        var row = baseMatched[i];
         var si = row[5];
-        var g = groupsMap.get(si);
+        var g = allGroupsMap.get(si);
         if (!g) {
           g = { si: si, name: S[si], photos: 0, named: 0, items: [] };
-          groupsMap.set(si, g);
+          allGroupsMap.set(si, g);
         }
         if (row[7] & 1) g.photos++;
         if (row[7] & 2) g.named++;
         g.items.push(row);
       }
-      var groups = Array.from(groupsMap.values());
-      groups.sort(function(a, b) {
-        if (a.name === "Без серии") return 1;
-        if (b.name === "Без серии") return -1;
-        if (b.photos !== a.photos) return b.photos - a.photos;
-        if (b.named !== a.named) return b.named - a.named;
-        return b.items.length - a.items.length || a.name.localeCompare(b.name);
-      });
+      var allGroups = Array.from(allGroupsMap.values());
+      renderAlphaBar(allGroups);
 
+      var groups = activeLetter
+        ? allGroups.filter(function(g) { return seriesLetterBucket(g.name) === activeLetter; })
+        : allGroups;
+
+      if (sortMode === "grouped_alpha") {
+        groups.sort(function(a, b) { return compareAlpha(a.name, b.name); });
+      } else {
+        groups.sort(function(a, b) {
+          if (a.name === "Без серии") return 1;
+          if (b.name === "Без серии") return -1;
+          if (b.photos !== a.photos) return b.photos - a.photos;
+          if (b.named !== a.named) return b.named - a.named;
+          return compareAlpha(a.name, b.name);
+        });
+      }
+
+      var totalItemsInGroups = 0;
+      for (var i = 0; i < groups.length; i++) totalItemsInGroups += groups[i].items.length;
+      lastMatched = new Array(totalItemsInGroups);
+
+      catalogTitle.textContent = (TAB_TITLES[activeTab] || "Каталог 404") + (activeLetter ? " · буква «" + activeLetter + "»" : "");
+      catalogTotal.textContent = totalItemsInGroups + " шт. (" + groups.length + " серий)";
+
+      if (groups.length === 0) {
+        catalogGrid.innerHTML = "";
+        emptyFilter.style.display = "block";
+        pager.style.display = "none";
+        shownInfo.innerHTML = "Найдено: <strong>0</strong>";
+        return;
+      }
+      emptyFilter.style.display = "none";
+      catalogGrid.className = "series-grid";
+
+      var shownCount = 0;
       var out = [];
       for (var gi = 0; gi < groups.length; gi++) {
         if (shownCount >= pageLimit) break;
@@ -1698,58 +2077,83 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
           if (ba !== bb) return ba - bb;
           return b[0] - a[0];
         });
-        var take = Math.min(g.items.length, Math.max(12, pageLimit - shownCount));
+        var take = serVal !== -1 ? g.items.length : Math.min(g.items.length, Math.max(15, pageLimit - shownCount));
         var rowsHtml = [];
-        for (var j = 0; j < take; j++) rowsHtml.push(renderRowHtml(g.items[j], false));
+        for (var j = 0; j < take; j++) rowsHtml.push(renderRowHtml(g.items[j], false, false));
         shownCount += take;
         var extraInGrp = g.items.length - take;
         out.push(
           '<div class="series-group">' +
             '<div class="series-head"><h3>' + esc(g.name) + '</h3><span class="series-cnt">' + g.items.length + '</span></div>' +
             '<ul class="leak-list">' + rowsHtml.join("") + '</ul>' +
-            (extraInGrp > 0 ? '<div style="padding-top:6px;font-size:12px;color:var(--mute);">...и ещё ' + extraInGrp + ' в этой серии (выбери серию в фильтре или нажми «Показать ещё»)</div>' : '') +
+            (extraInGrp > 0 ? '<div class="more-in-ser"><span>Ещё ' + extraInGrp + ' в этой серии</span><button type="button" class="more-ser-btn" data-open-series="' + g.si + '">Открыть всю серию</button></div>' : '') +
           '</div>'
         );
       }
       catalogGrid.innerHTML = out.join("");
-    } else {
-      catalogGrid.className = "series-grid flat-mode";
-      var sorted = matched.slice();
-      sorted.sort(function(a, b) {
-        if (sortMode === "sku_desc") return b[0] - a[0];
-        if (sortMode === "sku_asc") return a[0] - b[0];
-        if (sortMode === "box_asc") {
-          var ba = Number(a[2]) || 999999, bb = Number(b[2]) || 999999;
-          if (ba !== bb) return ba - bb;
-          return b[0] - a[0];
-        }
-        if (sortMode === "eta_asc") {
-          var ea = (a[8] && a[8].et) || "9999-99-99";
-          var eb = (b[8] && b[8].et) || "9999-99-99";
-          if (ea !== eb) return ea.localeCompare(eb);
-          return b[0] - a[0];
-        }
-        // photos mode: photos -> named -> sku desc
-        var pa = a[7] & 1 ? 1 : 0, pb = b[7] & 1 ? 1 : 0;
-        if (pb !== pa) return pb - pa;
-        var na = a[7] & 2 ? 1 : 0, nb = b[7] & 2 ? 1 : 0;
-        if (nb !== na) return nb - na;
-        return b[0] - a[0];
-      });
-      var take = Math.min(sorted.length, pageLimit);
-      var rowsHtml = [];
-      for (var i = 0; i < take; i++) rowsHtml.push(renderRowHtml(sorted[i], true));
-      shownCount = take;
-      catalogGrid.innerHTML = '<div class="series-group" style="border-top:none;padding-top:0;"><ul class="leak-list">' + rowsHtml.join("") + '</ul></div>';
+
+      var remaining = totalItemsInGroups - shownCount;
+      shownInfo.innerHTML = "Показано: <strong>" + shownCount + "</strong> из <strong>" + totalItemsInGroups + "</strong>";
+      if (remaining > 0) {
+        pager.style.display = "flex";
+        loadMoreBtn.textContent = "Показать ещё (+150, осталось " + remaining + ")";
+        showAllBtn.style.display = remaining <= 1200 ? "inline-block" : "none";
+        showAllBtn.textContent = "Показать все (" + totalItemsInGroups + ")";
+      } else {
+        pager.style.display = "none";
+      }
+      return;
     }
 
-    var remaining = matched.length - shownCount;
-    shownInfo.innerHTML = "Показано: <strong>" + shownCount + "</strong> из <strong>" + matched.length + "</strong>";
+    // Flat sorted modes
+    alphaBar.style.display = "none";
+    lastMatched = matched;
+    catalogTitle.textContent = TAB_TITLES[activeTab] || "Каталог 404";
+    catalogTotal.textContent = matched.length + " шт.";
+
+    if (matched.length === 0) {
+      catalogGrid.innerHTML = "";
+      emptyFilter.style.display = "block";
+      pager.style.display = "none";
+      shownInfo.innerHTML = "Найдено: <strong>0</strong>";
+      return;
+    }
+    emptyFilter.style.display = "none";
+    catalogGrid.className = "series-grid flat-mode";
+
+    var sorted = matched.slice();
+    sorted.sort(function(a, b) {
+      if (sortMode === "sku_desc") return b[0] - a[0];
+      if (sortMode === "sku_asc") return a[0] - b[0];
+      if (sortMode === "box_asc") {
+        var ba = Number(a[2]) || 999999, bb = Number(b[2]) || 999999;
+        if (ba !== bb) return ba - bb;
+        return b[0] - a[0];
+      }
+      if (sortMode === "eta_asc") {
+        var ea = (a[8] && a[8].et) || "9999-99-99";
+        var eb = (b[8] && b[8].et) || "9999-99-99";
+        if (ea !== eb) return ea.localeCompare(eb);
+        return b[0] - a[0];
+      }
+      var pa = a[7] & 1 ? 1 : 0, pb = b[7] & 1 ? 1 : 0;
+      if (pb !== pa) return pb - pa;
+      var na = a[7] & 2 ? 1 : 0, nb = b[7] & 2 ? 1 : 0;
+      if (nb !== na) return nb - na;
+      return b[0] - a[0];
+    });
+    var take = Math.min(sorted.length, pageLimit);
+    var rowsHtml = [];
+    for (var i = 0; i < take; i++) rowsHtml.push(renderRowHtml(sorted[i], true, true));
+    catalogGrid.innerHTML = rowsHtml.join("");
+
+    var remaining = sorted.length - take;
+    shownInfo.innerHTML = "Показано: <strong>" + take + "</strong> из <strong>" + sorted.length + "</strong>";
     if (remaining > 0) {
       pager.style.display = "flex";
       loadMoreBtn.textContent = "Показать ещё (+150, осталось " + remaining + ")";
       showAllBtn.style.display = remaining <= 1200 ? "inline-block" : "none";
-      showAllBtn.textContent = "Показать все (" + matched.length + ")";
+      showAllBtn.textContent = "Показать все (" + sorted.length + ")";
     } else {
       pager.style.display = "none";
     }
@@ -1767,30 +2171,39 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
     var btn = e.target.closest(".pill");
     if (!btn) return;
     setTab(btn.getAttribute("data-tab") || "all");
+    activeLetter = "";
     openSku = 0;
+    computeAndRender(true);
+  });
+
+  alphaBar.addEventListener("click", function(e) {
+    var btn = e.target.closest(".alpha-btn");
+    if (!btn || btn.classList.contains("disabled")) return;
+    activeLetter = btn.getAttribute("data-letter") || "";
     computeAndRender(true);
   });
 
   var searchTimer = null;
   searchInput.addEventListener("input", function() {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(function() { computeAndRender(true); }, 110);
+    searchTimer = setTimeout(function() { activeLetter = ""; computeAndRender(true); }, 110);
   });
   searchClear.addEventListener("click", function() {
     searchInput.value = "";
     computeAndRender(true);
     searchInput.focus();
   });
-  seriesSelect.addEventListener("change", function() { computeAndRender(true); });
-  sourceSelect.addEventListener("change", function() { computeAndRender(true); });
-  sortSelect.addEventListener("change", function() { computeAndRender(true); });
+  seriesSelect.addEventListener("change", function() { activeLetter = ""; computeAndRender(true); });
+  sourceSelect.addEventListener("change", function() { activeLetter = ""; computeAndRender(true); });
+  sortSelect.addEventListener("change", function() { activeLetter = ""; computeAndRender(true); });
   filterToggle.addEventListener("click", function() { extraFilters.classList.toggle("open"); });
 
   resetBtn.addEventListener("click", function() {
     searchInput.value = "";
     seriesSelect.value = "";
     sourceSelect.value = "";
-    sortSelect.value = "grouped";
+    sortSelect.value = "grouped_alpha";
+    activeLetter = "";
     openSku = 0;
     setTab("all");
     computeAndRender(true);
@@ -1805,8 +2218,24 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
     computeAndRender(false);
   });
 
-  // Row expand/collapse & photo lightbox
   catalogGrid.addEventListener("click", function(e) {
+    var copyEl = e.target.closest("[data-copy]");
+    if (copyEl) {
+      e.stopPropagation();
+      var val = copyEl.getAttribute("data-copy");
+      if (navigator.clipboard && val) {
+        navigator.clipboard.writeText(val).then(function() { showToast("Скопировано: " + val); }).catch(function() {});
+      }
+      return;
+    }
+    var openSerBtn = e.target.closest("[data-open-series]");
+    if (openSerBtn) {
+      seriesSelect.value = openSerBtn.getAttribute("data-open-series");
+      activeLetter = "";
+      computeAndRender(true);
+      document.getElementById("catalog").scrollIntoView({ behavior: "smooth" });
+      return;
+    }
     var lbBtn = e.target.closest("[data-lb-src]");
     if (lbBtn) {
       e.preventDefault();
@@ -1823,21 +2252,27 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
     var li = rowEl.closest(".leak-item");
     if (!li) return;
     var existingDrawer = li.querySelector(".detail-drawer");
+    var caret = rowEl.querySelector(".row-caret");
     if (existingDrawer) {
       existingDrawer.remove();
+      if (caret) caret.textContent = "▾";
       openSku = 0;
       return;
     }
     var prev = catalogGrid.querySelector(".detail-drawer");
-    if (prev) prev.remove();
+    if (prev) {
+      var prevRow = prev.parentElement ? prev.parentElement.querySelector(".row-caret") : null;
+      if (prevRow) prevRow.textContent = "▾";
+      prev.remove();
+    }
     var item = BY_SKU.get(sku);
     if (item) {
       openSku = sku;
+      if (caret) caret.textContent = "▲";
       li.insertAdjacentHTML("beforeend", renderDrawerHtml(item));
     }
   });
 
-  // Interactive distribution chart click-to-filter
   var barChart = document.getElementById("barChart");
   if (barChart) {
     barChart.addEventListener("click", function(e) {
@@ -1848,6 +2283,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
       searchInput.value = "";
       seriesSelect.value = "";
       sourceSelect.value = "";
+      activeLetter = "";
       if (t === "source") {
         var rIdx = R.indexOf(v);
         setTab("all");
@@ -1860,7 +2296,6 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
     });
   }
 
-  // Limited Edition band toggle & jump-to-SKU
   var leTable = document.getElementById("leTable");
   var leNamedBtn = document.getElementById("leNamedBtn");
   var leAllBtn = document.getElementById("leAllBtn");
@@ -1883,6 +2318,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
       setTab("all");
       seriesSelect.value = "";
       sourceSelect.value = "";
+      activeLetter = "";
       searchInput.value = String(sku);
       openSku = sku;
       computeAndRender(true);
@@ -1897,8 +2333,11 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
   document.addEventListener("keydown", function(e) {
     if (e.key === "Escape") lightbox.classList.remove("open");
   });
+  window.addEventListener("scroll", function() {
+    topFab.classList.toggle("show", window.scrollY > 450);
+  }, { passive: true });
+  topFab.addEventListener("click", function() { window.scrollTo({ top: 0, behavior: "smooth" }); });
 
-  // Initial render (sync pill highlight with initTab)
   setTab(activeTab);
   computeAndRender(true);
 })();
@@ -1931,7 +2370,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 14px; text-a
     `• Лимитки (LE): <b>${limitedCount}</b> (${limitedNamedCount} с именем) · С датой ETA: <b>${etaCount}</b>`,
     `• Chase: <b>${chaseCount}</b> · Glow: <b>${glowCount}</b> · Flocked: <b>${flockedCount}</b>`,
     "",
-    "<i>Открой прикреплённый HTML-файл на телефоне или ПК: внутри вся база с фильтрами по сериям, источникам, фото, лимиткам и поиском по SKU/EAN.</i>"
+    "<i>Открой прикреплённый HTML-файл на телефоне или ПК: светлая/тёмная тема, чёткие карточки серий по алфавиту A–Z, фильтры, фото и поиск.</i>"
   ];
 
   return {
