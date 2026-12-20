@@ -612,7 +612,7 @@ function buildHistoryEntry(sku, type, rec, notes, changes = [], newImages = [], 
   };
 }
 
-// ===================== 9 VERIFIED EAN DATABASES (8 SERVER + DOBRÉ-KNIHY SYNC) =====================
+// ===================== 10 VERIFIED EAN DATABASES (9 SERVER + DOBRÉ-KNIHY SYNC) =====================
 function mergeEanDictEntry(eanDict, barcode, patch) {
   const upc = normalizeBarcodeToUpc12(barcode);
   if (!upc) return null;
@@ -628,7 +628,7 @@ function mergeEanDictEntry(eanDict, barcode, patch) {
 function isGenericPlaceholderTitle(s) {
   const v = normCleanText(s);
   if (!v) return true;
-  return /\bFunko\s+POP!?\s+\d+\b|\bImg\s+Pop\s+\d+\b|\bPOP!?\s+\d+\b|\bTBD\b/i.test(v);
+  return /\bFunko\s+POP!?\s+\d+\b|\bImg\s+Pop\s+\d+\b|\bPOP!?\s+\d+\b|\bCHAR\s*\d+\b|\bTBD\b/i.test(v);
 }
 
 function synthesizeBestEanTitle(entry) {
@@ -640,10 +640,11 @@ function synthesizeBestEanTitle(entry) {
   const pb = normCleanText(entry.pbTitle || "");
   const kd = normCleanText(entry.kdTitle || "");
   const ibs = normCleanText(entry.ibsTitle || "");
+  const inn = normCleanText(entry.inTitle || "");
   let ew = normCleanText(entry.ewTitle || "");
   if (ew) ew = ew.replace(/\s+Funko\s+Pop!?\s+Figur$/i, "").trim();
 
-  const candidates = [pf, heo, ds, dk, mc, pb, kd, ibs, ew].filter(Boolean);
+  const candidates = [pf, heo, ds, dk, mc, pb, kd, ibs, inn, ew].filter(Boolean);
   let best = candidates.find((c) => !isGenericPlaceholderTitle(c)) || candidates[0] || "";
   if (best && ew && /glow in the dark/i.test(ew) && !/glow/i.test(best)) {
     best += " (Glow-in-the-Dark)";
@@ -658,7 +659,16 @@ function applyEanEntryToRecord(rec, entry) {
   const prevEanImg = rec.eanImageUrl || "";
   const prevEanEta = rec.eanExactEta || "";
 
-  const bestName = synthesizeBestEanTitle(entry);
+  const rawBestName = synthesizeBestEanTitle(entry);
+  const hasHigherPriorityEnglishTitle = Boolean(
+    [entry.pfName, entry.heoTitle, entry.dsTitle, entry.dkTitle, entry.mcTitle, entry.pbTitle].some(
+      (t) => t && !isGenericPlaceholderTitle(t)
+    )
+  );
+  const bestName =
+    prevEanName && !isGenericPlaceholderTitle(prevEanName) && !hasHigherPriorityEnglishTitle
+      ? prevEanName
+      : rawBestName;
   const hasExtra = Boolean(
     bestName ||
       entry.heoImageUrl ||
@@ -666,11 +676,13 @@ function applyEanEntryToRecord(rec, entry) {
       entry.dkImageUrl ||
       entry.mcImageUrl ||
       entry.pbImageUrl ||
+      entry.inImageUrl ||
       entry.kdImageUrl ||
       entry.heoEta ||
       entry.dsEta ||
       entry.dkEta ||
       entry.mcEta ||
+      entry.inEta ||
       entry.kdEta
   );
   if (!hasExtra) return { changed: false, notes: [], changes: [], newImages: [] };
@@ -682,6 +694,7 @@ function applyEanEntryToRecord(rec, entry) {
   if (entry.dkTitle || entry.dkImageUrl) sources.push(entry.dkSource || "DobréKnihy");
   if (entry.mcTitle || entry.mcImageUrl) sources.push("MysteryCollective");
   if (entry.pbTitle || entry.pbImageUrl) sources.push("Pokebreak");
+  if (entry.inTitle || entry.inImageUrl || entry.inEta) sources.push("Innelec");
   if (entry.ewTitle) sources.push("Elbenwald");
   if (entry.kdTitle) sources.push("KnihyDobrovsky");
   if (entry.ibsTitle) sources.push("IBS");
@@ -693,6 +706,7 @@ function applyEanEntryToRecord(rec, entry) {
     entry.dkTitle,
     entry.mcTitle,
     entry.pbTitle,
+    entry.inTitle,
     entry.ewTitle,
     entry.kdTitle,
     entry.ibsTitle,
@@ -713,7 +727,7 @@ function applyEanEntryToRecord(rec, entry) {
   rec.eanEurPrice =
     entry.ewPriceEur || entry.heoPriceEur || entry.dsPriceEur || entry.dkPriceEur || entry.pbPriceEur || entry.ibsPriceEur || rec.eanEurPrice || "";
   rec.eanB2bCreatedDate = entry.ewCreatedDate || rec.eanB2bCreatedDate || "";
-  rec.eanExactEta = entry.heoEta || entry.kdEta || entry.dsEta || entry.dkEta || entry.mcEta || rec.eanExactEta || "";
+  rec.eanExactEta = entry.heoEta || entry.kdEta || entry.dsEta || entry.dkEta || entry.mcEta || entry.inEta || rec.eanExactEta || "";
   rec.eanBoxNumber = entry.kdBoxNumber || entry.dkBoxNumber || entry.mcBoxNumber || rec.eanBoxNumber || "";
   rec.eanDescription = entry.heoDescription || entry.ewDescription || rec.eanDescription || "";
   rec.eanGrams = entry.heoGrams ?? entry.ewGrams ?? rec.eanGrams ?? null;
@@ -724,6 +738,7 @@ function applyEanEntryToRecord(rec, entry) {
     entry.dkImageUrl ||
     entry.mcImageUrl ||
     entry.pbImageUrl ||
+    entry.inImageUrl ||
     entry.kdImageUrl ||
     entry.ibsImageUrl ||
     entry.ewImageUrl ||
@@ -740,6 +755,7 @@ function applyEanEntryToRecord(rec, entry) {
     dobreknihy: entry.dkUrl || rec.eanLinks?.dobreknihy || "",
     mysterycollective: entry.mcUrl || rec.eanLinks?.mysterycollective || "",
     pokebreak: entry.pbUrl || rec.eanLinks?.pokebreak || "",
+    innelec: entry.inUrl || rec.eanLinks?.innelec || "",
     elbenwald: entry.ewUrl || rec.eanLinks?.elbenwald || "",
     knihydobrovsky: entry.kdUrl || rec.eanLinks?.knihydobrovsky || "",
     ibs: entry.ibsUrl || rec.eanLinks?.ibs || ""
@@ -1418,6 +1434,249 @@ async function fetchMysteryCollective(eanDict) {
   return ingested;
 }
 
+// 10. Innelec.com (Official French Funko B2B wholesaler — open catalog, unmasks US POP! 1..7 stubs, auto-translated FR->EN!)
+const INNELEC_PACK_RE =
+  /\b(?:assortiment|display|barquette|pr[ée]sentoir|master\s*carton|case\s*of|bundle\s*box|(?:[6-9]|[1-9]\d+)\s*pc[es]{0,2}s?)\b/i;
+
+const INNELEC_ACRONYMS = new Set([
+  "POP", "POP!", "TMNT", "GOT", "SFX", "BTSV", "MOT", "HP", "SW", "DC", "NBA", "NFL", "MLB", "MLS", "WNBA",
+  "WWE", "MHA", "JJK", "DBZ", "DBS", "ACOTAR", "ACOWAR", "ACOSF", "FNAF", "MM2", "MT", "GITD", "LE", "XL",
+  "R2-D2", "C-3PO", "K-3PO", "R5-D4", "AT-AT", "YF-19", "DLX", "UV", "TV", "FC", "UK", "US", "S1", "S2",
+  "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S13", "S14", "S15", "S16", "S17", "S18",
+  "S19", "S20", "S21", "Q1", "Q2", "Q3", "Q4", "II", "III", "IV", "VI", "VII", "VIII", "IX"
+]);
+
+const INNELEC_FR_EN_RULES = [
+  [/\bCALENDRIER\s+DE\s+L['’]?AVENT\b/gi, "Countdown Calendar"],
+  [/\bRAIPONCE\b/gi, "Rapunzel"],
+  [/\bMAL[ÉE]FIQUE\b/gi, "Maleficent"],
+  [/\bBLANCHE[- ]NEIGE\b/gi, "Snow White"],
+  [/\bCENDRILLON\b/gi, "Cinderella"],
+  [/\bTORTUES\s+NINJA\b/gi, "TMNT"],
+  [/\bBOB\s+L['’]?[ÉE]PONGE\b/gi, "SpongeBob"],
+  [/\bCRABE\s+CROUSTILLANT\b/gi, "Krusty Krab"],
+  [/\bCHAPEAU\s+CHOIXPEAU\b/gi, "Sorting Hat"],
+  [/\bCHOIXPEAU\b/gi, "Sorting Hat"],
+  [/\bFLEURY\s*(?:&|ET)\s*BOTT\b/gi, "Flourish & Blotts"],
+  [/\bRAYONS?\s+LASER\b/gi, "Heat Vision"],
+  [/\bBAR\s+DE\s+MOE\b/gi, "Moe's Tavern"],
+  [/\bMAISON\s+KUROMI\b/gi, "Kuromi's House"],
+  [/\bMAISON\s+DE\s+/gi, "House of "],
+  [/\bMAISON\b/gi, "House"],
+  [/\bCOUR\s+D['’]?[ÉE]T[ÉE]\b/gi, "Summer Court"],
+  [/\bCOUR\s+DE\s+PRINTEMPS\b/gi, "Spring Court"],
+  [/\bCOUR\s+DE\s+NUIT\b/gi, "Night Court"],
+  [/\bAVEC\s+[ÉE]MERAUDE\b/gi, "with Emerald"],
+  [/\bAVEC\s+KEYBLADE\b/gi, "with Keyblade"],
+  [/\bAVEC\b/gi, "with"],
+  [/\bDESSIN[ÉE]E?S?\b/gi, "Sketch"],
+  [/\bSALTO\b/gi, "Flip"],
+  [/\bFOURGON\b/gi, "Van"],
+  [/\bBENNE\s+EN\s+FEU\b/gi, "Dumpster Fire"],
+  [/\b[ÉE]CHAUFFEMENT\b/gi, "Warm-Up"],
+  [/\bEXT[ÉE]RIEUR\b/gi, "Away"],
+  [/\bDOMICILE\b/gi, "Home"],
+  [/\bPLANTES\s+FLORA\b/gi, "Pop! Flora"],
+  [/\bCOLLIER\s+DE\s+PERLES\b/gi, "String of Pearls"],
+  [/\bFICUS\s+LYRE\b/gi, "Fiddle Leaf Fig"],
+  [/\bOLIVIER\s+DUBOIS\b/gi, "Oliver Wood"],
+  [/\bPROFESSEUR\s+QUIRRELL?\b/gi, "Professor Quirrell"],
+  [/\bHARRY\s+CAPE\b/gi, "Harry (Cloak)"],
+  [/\bHARRY\s+LETTRE\b/gi, "Harry (Letter)"],
+  [/\bS[ÉE]RIE\s+HARRY\s+POTTER\b/gi, "Harry Potter (TV)"],
+  [/\bNOUVELLE\s+[ÉE]DITION\b/gi, "New Edition"],
+  [/\bEXCLU(?:SIVIT[ÉE])?\b/gi, "Exclusive"],
+  [/\bPOP\s+RIDES\s+DLX\b/gi, "Pop! Rides Deluxe"],
+  [/\bW\/CH\b/gi, "(w/ Chase)"],
+  [/\bW\/G\b/gi, "with Ginny"],
+  [/\bW\/K\b/gi, "with Kuromi"],
+  [/\bW\/MOE\b/gi, "with Moe"],
+  [/\bMT\b/g, "(Metallic)"],
+  [/\bBL\b/g, "(Bloody)"],
+  [/\bET\b/gi, "&"]
+];
+
+const FRENCH_LEFTOVER_RE =
+  /[éèêëàâäîïôöùûüçœ]|\b(?:chapeau|chevalier|sorcier|princesse|reine|roi|feu|glace|neige|voiture|camion|casque|bouclier|ailes|sang|rouge|bleu|noir|blanc|vert|petit|grand|dans|sans|sous|sur|pour|des|les|aux|du|la|le|un|une)\b/i;
+
+function titleCaseFunko(str) {
+  const lowerWords = new Set(["with", "of", "the", "and", "in", "on", "to", "a", "an", "for", "at", "by", "from", "w/"]);
+  return normCleanText(str)
+    .split(" ")
+    .map((tok, idx) => {
+      const m = tok.match(/^([("']*)([A-Za-z0-9'-/]+)([)"',.!?:]*)$/);
+      if (!m) return tok;
+      const [, pre, core, post] = m;
+      const up = core.toUpperCase();
+      if (INNELEC_ACRONYMS.has(up)) return pre + (up === "POP" ? "Pop!" : up) + post;
+      const low = core.toLowerCase();
+      if (idx > 0 && lowerWords.has(low)) return pre + low + post;
+      // Preserve hyphenated and slash-separated words (e.g. Spider-Man, Frieren/Himmel)
+      const cased = core
+        .split(/([-\/])/)
+        .map((part) => {
+          if (part === "-" || part === "/") return part;
+          const pu = part.toUpperCase();
+          if (INNELEC_ACRONYMS.has(pu)) return pu === "POP" ? "Pop!" : pu;
+          return part ? part[0].toUpperCase() + part.slice(1).toLowerCase() : "";
+        })
+        .join("");
+      return pre + cased + post;
+    })
+    .join(" ")
+    .replace(/Pop!+/g, "Pop!")
+    .replace(/\bSpongebob\b/g, "SpongeBob")
+    .replace(/\(Tv\)/g, "(TV)")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function normalizeInnelecTitleToEnglish(rawTitle) {
+  let s = normCleanText(rawTitle || "");
+  if (!s) return "";
+  for (const [re, rep] of INNELEC_FR_EN_RULES) {
+    s = s.replace(re, rep);
+  }
+  return titleCaseFunko(s);
+}
+
+async function translateFrenchRemainderToEnglish(title) {
+  const cleaned = normalizeInnelecTitleToEnglish(title);
+  if (!cleaned || !FRENCH_LEFTOVER_RE.test(cleaned)) return cleaned;
+  try {
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(cleaned)}&langpair=fr|en`;
+    const r = await fetchWithTimeout(url, { headers: { Accept: "application/json" } }, 6000);
+    if (!r.ok) return cleaned;
+    const data = await r.json();
+    const tr = normCleanText(data?.responseData?.translatedText || "");
+    if (tr && !/MYMEMORY WARNING|INVALID|QUERY LENGTH/i.test(tr) && tr.length <= cleaned.length * 2.2) {
+      return titleCaseFunko(tr);
+    }
+  } catch (_) {}
+  return cleaned;
+}
+
+function parseFrenchDateToIso(str) {
+  const m = String(str || "").trim().match(/^(\d{2})\/(\d{2})\/(20\d{2})$/);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : "";
+}
+
+export function parseInnelecListingHtml(html) {
+  const results = [];
+  if (!html) return results;
+  const cardRe =
+    /<h3[^>]*>\s*<a\s+href="([^"]*\/produit\/[^"]+)"[^>]*>([\s\S]*?)<\/a>\s*<\/h3>[\s\S]{0,600}?EAN\s*:\s*(0?\d{12})/gi;
+  const seenUpcs = new Set();
+  let m;
+  while ((m = cardRe.exec(html)) !== null) {
+    const relUrl = m[1];
+    const rawTitle = normCleanText(htmlToPlainText(m[2]));
+    const rawEan = m[3];
+    if (!rawTitle || isGenericPlaceholderTitle(rawTitle) || INNELEC_PACK_RE.test(rawTitle)) continue;
+
+    const u12 = normalizeBarcodeToUpc12(rawEan);
+    const sku = u12 ? upcToFunkoSku(u12) : null;
+    if (!sku || sku < 10000 || sku > 199999 || calcUPC(sku) !== u12) continue;
+    if (seenUpcs.has(u12)) continue;
+    seenUpcs.add(u12);
+
+    const after = html.slice(m.index + m[0].length, m.index + m[0].length + 280);
+    const relM = after.match(/Date de sortie\s*:\s*([\d\/.-]+)/i);
+    const inEta = relM ? parseFrenchDateToIso(relM[1]) : "";
+
+    const before = html.slice(Math.max(0, m.index - 1800), m.index);
+    const imgMatches = [...before.matchAll(/src="(https:\/\/www\.innelec\.com\/media\/cache\/[^"]+)"/gi)];
+    const rawImg = imgMatches.length ? imgMatches[imgMatches.length - 1][1] : "";
+    const inImageUrl = rawImg && !/placeholder|no[-_]?image|default/i.test(rawImg) ? rawImg : "";
+
+    const inUrl = relUrl.startsWith("http") ? relUrl : `https://www.innelec.com${relUrl}`;
+    const inTitle = normalizeInnelecTitleToEnglish(rawTitle);
+
+    results.push({
+      upc: u12,
+      patch: {
+        inTitle,
+        inRawTitle: rawTitle,
+        inEta,
+        inImageUrl,
+        inUrl
+      }
+    });
+  }
+  return results;
+}
+
+async function fetchInnelec(eanDict, isFullBackfill = false) {
+  const maxPages = isFullBackfill ? 13 : 7;
+  const allParsed = [];
+  const CONCURRENCY = 3;
+  for (let page = 1; page <= maxPages; page += CONCURRENCY) {
+    const batch = [];
+    for (let p = page; p < page + CONCURRENCY && p <= maxPages; p++) batch.push(p);
+    let hitError = false;
+    const batchRes = await Promise.all(
+      batch.map(async (p) => {
+        try {
+          const url = `https://www.innelec.com/fr_FR/marque/funko-uk-ltd?limit=120&sorting%5Brelease%5D=desc&page=${p}`;
+          const r = await fetchWithTimeout(url, { headers: { "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8" } }, 15000);
+          if (!r.ok) {
+            if (r.status === 403 || r.status === 429) hitError = true;
+            return [];
+          }
+          const html = await r.text();
+          if (/just a moment\.\.\.|cf-browser-verification|challenge-platform/i.test(html.slice(0, 5000))) {
+            hitError = true;
+            return [];
+          }
+          return parseInnelecListingHtml(html);
+        } catch (_) {
+          return [];
+        }
+      })
+    );
+    for (const items of batchRes) allParsed.push(...items);
+    if (hitError) break;
+    if (page + CONCURRENCY <= maxPages) await sleep(150);
+  }
+
+  // Filter out repeated placeholder images across fetched pages
+  const imgFreq = new Map();
+  for (const it of allParsed) {
+    if (it.patch.inImageUrl) imgFreq.set(it.patch.inImageUrl, (imgFreq.get(it.patch.inImageUrl) || 0) + 1);
+  }
+  const placeholderImgs = new Set([...imgFreq.entries()].filter(([, cnt]) => cnt >= 5).map(([u]) => u));
+
+  const uniqueByUpc = new Map();
+  for (const it of allParsed) {
+    if (placeholderImgs.has(it.patch.inImageUrl)) it.patch.inImageUrl = "";
+    if (!uniqueByUpc.has(it.upc)) uniqueByUpc.set(it.upc, it.patch);
+  }
+
+  let ingested = 0;
+  let translatedCalls = 0;
+  for (const [upc, patch] of uniqueByUpc.entries()) {
+    const existing = eanDict.get(upc);
+    // Keep already-translated cached English title if raw French title hasn't changed
+    if (existing?.inTitle && existing?.inRawTitle === patch.inRawTitle) {
+      patch.inTitle = existing.inTitle;
+    } else if (FRENCH_LEFTOVER_RE.test(patch.inTitle) && translatedCalls < 30) {
+      // Only call free fallback translator when no other English DB already provides a non-stub name!
+      const hasOtherRealName =
+        existing &&
+        [existing.pfName, existing.heoTitle, existing.dsTitle, existing.dkTitle, existing.mcTitle, existing.pbTitle].some(
+          (t) => t && !isGenericPlaceholderTitle(t)
+        );
+      if (!hasOtherRealName) {
+        patch.inTitle = await translateFrenchRemainderToEnglish(patch.inTitle);
+        translatedCalls++;
+      }
+    }
+    mergeEanDictEntry(eanDict, upc, patch);
+    ingested++;
+  }
+  return ingested;
+}
+
 // ===================== FUNKO.COM PARSER =====================
 async function fetchSitemapLiveSet() {
   const set = new Set();
@@ -2063,6 +2322,7 @@ export function formatAlertCard(event) {
   if (r.eanLinks?.dsmodellismo) links.push(`<a href="${escHtml(r.eanLinks.dsmodellismo)}">DSModellismo</a>`);
   if (r.eanLinks?.mysterycollective) links.push(`<a href="${escHtml(r.eanLinks.mysterycollective)}">MysteryCollective</a>`);
   if (r.eanLinks?.pokebreak) links.push(`<a href="${escHtml(r.eanLinks.pokebreak)}">Pokebreak</a>`);
+  if (r.eanLinks?.innelec) links.push(`<a href="${escHtml(r.eanLinks.innelec)}">Innelec</a>`);
   if (r.eanLinks?.dobreknihy) links.push(`<a href="${escHtml(r.eanLinks.dobreknihy)}">Dobré-Knihy</a>`);
   if (r.eanLinks?.palletfly) links.push(`<a href="${escHtml(r.eanLinks.palletfly)}">Palletfly</a>`);
   lines.push(`<b>Ссылки:</b> ${links.join(" · ")}`);
@@ -2639,7 +2899,7 @@ async function scanAssignedSkus({
   return { updatedItemsMap, scannedCount, total429s, abortedBy403, stoppedByDeadline };
 }
 
-// ===================== MODE 1: PREPARE + 9 EAN DBs =====================
+// ===================== MODE 1: PREPARE + 10 EAN DBs =====================
 async function runPrepareMode() {
   const { itemsMap, eanDict, hasPriorBaseline } = loadState();
   const isInitialBaseline = !hasPriorBaseline;
@@ -2647,6 +2907,7 @@ async function runPrepareMode() {
   const hadPriorDkData = Array.from(eanDict.values()).some((v) => Boolean(v?.dkTitle));
   const hadPriorPbData = Array.from(eanDict.values()).some((v) => Boolean(v?.pbTitle));
   const hadPriorMcData = Array.from(eanDict.values()).some((v) => Boolean(v?.mcTitle));
+  const hadPriorInData = Array.from(eanDict.values()).some((v) => Boolean(v?.inTitle || v?.inEta));
   await refreshRecipients(true);
 
   const knownSeriesSet = new Set();
@@ -2659,7 +2920,7 @@ async function runPrepareMode() {
       [
         `<b>ЗАПУСК ПАРАЛЛЕЛЬНОЙ ПРОВЕРКИ FUNKO (${RANGE_START}–${RANGE_END})</b>`,
         `Старт: ${escHtml(formatKztTime())}`,
-        `Потоки: <b>${TOTAL_RANGE_SHARDS} равных потоков</b> диапазона + <b>11-й поток</b> (карточки с именем в ожидании фото) + ${SKIP_EAN ? "без EAN-баз" : "9 баз EAN (вкл. DSModellismo, Pokebreak, MysteryCollective, Dobré-Knihy)"}`,
+        `Потоки: <b>${TOTAL_RANGE_SHARDS} равных потоков</b> диапазона + <b>11-й поток</b> (карточки с именем в ожидании фото) + ${SKIP_EAN ? "без EAN-баз" : "10 баз EAN (вкл. DSModellismo, Pokebreak, MysteryCollective, Innelec, Dobré-Knihy)"}`,
         `В базе сейчас: <b>${itemsMap.size}</b> SKU. Все важные изменения и фото приходят сразу.`
       ].join("\n"),
       true
@@ -2667,16 +2928,17 @@ async function runPrepareMode() {
   }
 
   const alertMgr = createLiveAlertManager(isInitialBaseline);
-  const eanStats = { pf: 0, heo: 0, ds: 0, pb: 0, mc: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
+  const eanStats = { pf: 0, heo: 0, ds: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
 
   if (!SKIP_EAN) {
-    console.log(`[PREPARE] Polling bulk EAN databases (Palletfly, Heo, DSModellismo [full=${!hadPriorDsData}], Pokebreak [full=${!hadPriorPbData}], MysteryCollective [single-only], KnihyDobrovsky, IBS) + Dobré-Knihy sync file...`);
-    const [pf, heo, ds, pb, mc, kd, ibs] = await Promise.all([
+    console.log(`[PREPARE] Polling bulk EAN databases (Palletfly, Heo, DSModellismo [full=${!hadPriorDsData}], Pokebreak [full=${!hadPriorPbData}], MysteryCollective [single-only], Innelec [full=${!hadPriorInData}], KnihyDobrovsky, IBS) + Dobré-Knihy sync file...`);
+    const [pf, heo, ds, pb, mc, inn, kd, ibs] = await Promise.all([
       fetchPalletfly(eanDict, isInitialBaseline),
       fetchHeo(eanDict, isInitialBaseline),
       fetchDsModellismo(eanDict, isInitialBaseline || !hadPriorDsData),
       fetchPokebreak(eanDict, isInitialBaseline || !hadPriorPbData),
       fetchMysteryCollective(eanDict),
+      fetchInnelec(eanDict, isInitialBaseline || !hadPriorInData),
       fetchKnihyDobrovsky(eanDict),
       fetchIbsAlgolia(eanDict)
     ]);
@@ -2686,10 +2948,11 @@ async function runPrepareMode() {
     eanStats.ds = ds;
     eanStats.pb = pb;
     eanStats.mc = mc;
+    eanStats.inn = inn;
     eanStats.dk = dk;
     eanStats.kd = kd;
     eanStats.ibs = ibs;
-    console.log(`[PREPARE] Bulk EAN done: PF=${pf}, Heo=${heo}, DS=${ds}, PB=${pb}, MC=${mc}, DK=${dk}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
+    console.log(`[PREPARE] Bulk EAN done: PF=${pf}, Heo=${heo}, DS=${ds}, PB=${pb}, MC=${mc}, IN=${inn}, DK=${dk}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
 
     const firstTimeBackfillReveals = [];
     let firstTimeBackfillEtaCount = 0;
@@ -2707,11 +2970,13 @@ async function runPrepareMode() {
         const isFirstDk = !hadPriorDkData && Boolean(entry.dkTitle || entry.dkImageUrl || entry.dkEta);
         const isFirstPb = !hadPriorPbData && Boolean(entry.pbTitle || entry.pbImageUrl);
         const isFirstMc = !hadPriorMcData && Boolean(entry.mcTitle || entry.mcImageUrl || entry.mcEta);
-        if (isFirstDs || isFirstDk || isFirstPb || isFirstMc) {
+        const isFirstIn = !hadPriorInData && Boolean(entry.inTitle || entry.inImageUrl || entry.inEta);
+        if (isFirstDs || isFirstDk || isFirstPb || isFirstMc || isFirstIn) {
           if (isFirstDs) backfillLabels.add("DSModellismo.it");
           if (isFirstDk) backfillLabels.add("Dobré-Knihy.cz");
           if (isFirstPb) backfillLabels.add("Pokebreak.eu");
           if (isFirstMc) backfillLabels.add("MysteryCollective.com");
+          if (isFirstIn) backfillLabels.add("Innelec.com");
           const histEntry = buildHistoryEntry(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
           alertMgr.historyEvents.push(histEntry);
           if (!hadNameBefore || res.changes.some((c) => c.field === "Имя (EAN)")) {
@@ -2993,7 +3258,7 @@ async function runMergeMode() {
     `<b>ПРОВЕРКА FUNKO ЗАВЕРШЕНА (${RANGE_START}–${RANGE_END})</b>`,
     `Завершено: ${escHtml(formatKztTime())} (за <b>${durationMin} мин</b> в ${completedShardIds.length}/${expectedShards} потоках)`,
     `Проверено SKU: <b>${totalScanned}</b> · Пауз 429: ${total429s}`,
-    `9 баз EAN: Heo ${eanStats.heo || 0} · PF ${eanStats.pf || 0} · DS ${eanStats.ds || 0} · PB ${eanStats.pb || 0} · MC ${eanStats.mc || 0} · DK ${eanStats.dk || 0} · EW ${eanStats.ew || 0} · KD ${eanStats.kd || 0} · IBS ${eanStats.ibs || 0}`,
+    `10 баз EAN: Heo ${eanStats.heo || 0} · PF ${eanStats.pf || 0} · DS ${eanStats.ds || 0} · PB ${eanStats.pb || 0} · MC ${eanStats.mc || 0} · IN ${eanStats.inn || 0} · DK ${eanStats.dk || 0} · EW ${eanStats.ew || 0} · KD ${eanStats.kd || 0} · IBS ${eanStats.ibs || 0}`,
     "",
     totalAlerts > 0 || allBoxOnly.length > 0
       ? `<b>Итоги прохода:</b> отправлено карточек — <b>${totalAlerts}</b>${allBoxOnly.length > 0 ? `, смен только номера коробки — <b>${allBoxOnly.length}</b>` : ""}.`
@@ -3025,7 +3290,7 @@ async function runSingleMode() {
       [
         `<b>ЗАПУСК ПРОВЕРКИ FUNKO (${RANGE_START}–${RANGE_END})</b>`,
         `Старт: ${escHtml(formatKztTime())}`,
-        `В базе сейчас: <b>${itemsMap.size}</b> SKU | Источники: Funko.com + ${SKIP_EAN ? "без EAN-баз" : "9 баз EAN"}`
+        `В базе сейчас: <b>${itemsMap.size}</b> SKU | Источники: Funko.com + ${SKIP_EAN ? "без EAN-баз" : "10 баз EAN"}`
       ].join("\n"),
       true
     );
@@ -3034,15 +3299,17 @@ async function runSingleMode() {
   const alertMgr = createLiveAlertManager(isInitialBaseline);
   const hadPriorDsData = Array.from(eanDict.values()).some((v) => Boolean(v?.dsTitle));
   const hadPriorPbData = Array.from(eanDict.values()).some((v) => Boolean(v?.pbTitle));
-  const eanStats = { pf: 0, heo: 0, ds: 0, pb: 0, mc: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
+  const hadPriorInData = Array.from(eanDict.values()).some((v) => Boolean(v?.inTitle || v?.inEta));
+  const eanStats = { pf: 0, heo: 0, ds: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
 
   if (!SKIP_EAN) {
-    const [pf, heo, ds, pb, mc, kd, ibs] = await Promise.all([
+    const [pf, heo, ds, pb, mc, inn, kd, ibs] = await Promise.all([
       fetchPalletfly(eanDict, isInitialBaseline),
       fetchHeo(eanDict, isInitialBaseline),
       fetchDsModellismo(eanDict, isInitialBaseline || !hadPriorDsData),
       fetchPokebreak(eanDict, isInitialBaseline || !hadPriorPbData),
       fetchMysteryCollective(eanDict),
+      fetchInnelec(eanDict, isInitialBaseline || !hadPriorInData),
       fetchKnihyDobrovsky(eanDict),
       fetchIbsAlgolia(eanDict)
     ]);
@@ -3052,6 +3319,7 @@ async function runSingleMode() {
     eanStats.ds = ds;
     eanStats.pb = pb;
     eanStats.mc = mc;
+    eanStats.inn = inn;
     eanStats.dk = dk;
     eanStats.kd = kd;
     eanStats.ibs = ibs;
