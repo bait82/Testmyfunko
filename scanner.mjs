@@ -611,7 +611,7 @@ function buildHistoryEntry(sku, type, rec, notes, changes = [], newImages = [], 
   };
 }
 
-// ===================== 5 VERIFIED SERVER EAN DATABASES =====================
+// ===================== 6 VERIFIED SERVER EAN DATABASES =====================
 function mergeEanDictEntry(eanDict, barcode, patch) {
   const upc = normalizeBarcodeToUpc12(barcode);
   if (!upc) return null;
@@ -624,15 +624,23 @@ function mergeEanDictEntry(eanDict, barcode, patch) {
   return next;
 }
 
+function isGenericPlaceholderTitle(s) {
+  const v = normCleanText(s);
+  if (!v) return true;
+  return /\bFunko\s+POP!?\s+\d+\b|\bImg\s+Pop\s+\d+\b|\bPOP!?\s+\d+\b|\bTBD\b/i.test(v);
+}
+
 function synthesizeBestEanTitle(entry) {
   const pf = normCleanText(entry.pfName || "");
   const heo = normCleanText(entry.heoTitle || "");
+  const ds = normCleanText(entry.dsTitle || "");
   const kd = normCleanText(entry.kdTitle || "");
   const ibs = normCleanText(entry.ibsTitle || "");
   let ew = normCleanText(entry.ewTitle || "");
   if (ew) ew = ew.replace(/\s+Funko\s+Pop!?\s+Figur$/i, "").trim();
 
-  let best = pf || heo || kd || ibs || ew;
+  const candidates = [pf, heo, ds, kd, ibs, ew].filter(Boolean);
+  let best = candidates.find((c) => !isGenericPlaceholderTitle(c)) || candidates[0] || "";
   if (best && ew && /glow in the dark/i.test(ew) && !/glow/i.test(best)) {
     best += " (Glow-in-the-Dark)";
   }
@@ -647,12 +655,13 @@ function applyEanEntryToRecord(rec, entry) {
   const prevEanEta = rec.eanExactEta || "";
 
   const bestName = synthesizeBestEanTitle(entry);
-  const hasExtra = Boolean(bestName || entry.heoImageUrl || entry.kdImageUrl || entry.heoEta || entry.kdEta);
+  const hasExtra = Boolean(bestName || entry.heoImageUrl || entry.dsImageUrl || entry.kdImageUrl || entry.heoEta || entry.dsEta || entry.kdEta);
   if (!hasExtra) return { changed: false, notes: [], changes: [], newImages: [] };
 
   const sources = [];
   if (entry.pfName) sources.push("Palletfly");
   if (entry.heoTitle || entry.heoImageUrl) sources.push("Heo");
+  if (entry.dsTitle || entry.dsImageUrl) sources.push("DSModellismo");
   if (entry.ewTitle) sources.push("Elbenwald");
   if (entry.kdTitle) sources.push("KnihyDobrovsky");
   if (entry.ibsTitle) sources.push("IBS");
@@ -660,6 +669,7 @@ function applyEanEntryToRecord(rec, entry) {
   const allFlagText = [
     entry.pfName,
     entry.heoTitle,
+    entry.dsTitle,
     entry.ewTitle,
     entry.kdTitle,
     entry.ibsTitle,
@@ -677,27 +687,29 @@ function applyEanEntryToRecord(rec, entry) {
   rec.eanWholesaleUsd = entry.pfWholesaleUsd || rec.eanWholesaleUsd || "";
   rec.eanMoq = entry.pfMoq ?? rec.eanMoq ?? null;
   rec.eanCasePack = entry.pfCasePack ?? entry.heoCasePack ?? rec.eanCasePack ?? null;
-  rec.eanEurPrice = entry.ewPriceEur || entry.heoPriceEur || entry.ibsPriceEur || rec.eanEurPrice || "";
+  rec.eanEurPrice = entry.ewPriceEur || entry.heoPriceEur || entry.dsPriceEur || entry.ibsPriceEur || rec.eanEurPrice || "";
   rec.eanB2bCreatedDate = entry.ewCreatedDate || rec.eanB2bCreatedDate || "";
-  rec.eanExactEta = entry.heoEta || entry.kdEta || rec.eanExactEta || "";
+  rec.eanExactEta = entry.heoEta || entry.kdEta || entry.dsEta || rec.eanExactEta || "";
   rec.eanBoxNumber = entry.kdBoxNumber || rec.eanBoxNumber || "";
   rec.eanDescription = entry.heoDescription || entry.ewDescription || rec.eanDescription || "";
   rec.eanGrams = entry.heoGrams ?? entry.ewGrams ?? rec.eanGrams ?? null;
   rec.eanAsin = entry.pfAsin || rec.eanAsin || "";
   rec.eanImageUrl =
     entry.heoImageUrl ||
+    entry.dsImageUrl ||
     entry.kdImageUrl ||
     entry.ibsImageUrl ||
     entry.ewImageUrl ||
     entry.pfImageUrl ||
     rec.eanImageUrl ||
     "";
-  rec.eanHasChaseHint = /styles may vary|\bchase\b/i.test(allFlagText);
-  rec.eanHasGitdHint = /glow[- ]in[- ]the[- ]dark|im dunkeln leuchtet|leuchtet im dunkeln|\bgitd\b/i.test(allFlagText);
+  rec.eanHasChaseHint = /styles may vary|\bchase\b|w\/ch\b/i.test(allFlagText);
+  rec.eanHasGitdHint = /glow[- ]in[- ]the[- ]dark|\(glow\)|im dunkeln leuchtet|leuchtet im dunkeln|\bgitd\b/i.test(allFlagText);
   rec.eanHasFlockedHint = /\bflocked\b|\bbeflockt\b/i.test(allFlagText);
   rec.eanLinks = {
     palletfly: entry.pfUrl || rec.eanLinks?.palletfly || "",
     heo: entry.heoUrl || rec.eanLinks?.heo || "",
+    dsmodellismo: entry.dsUrl || rec.eanLinks?.dsmodellismo || "",
     elbenwald: entry.ewUrl || rec.eanLinks?.elbenwald || "",
     knihydobrovsky: entry.kdUrl || rec.eanLinks?.knihydobrovsky || "",
     ibs: entry.ibsUrl || rec.eanLinks?.ibs || ""
@@ -1038,6 +1050,112 @@ async function fetchIbsAlgolia(eanDict) {
       }
     }
   } catch (_) {}
+  return ingested;
+}
+
+// 6. DSModellismo.it (Italian WooCommerce Store REST API — leaks 2027 EMEA preorders up to 101xxx!)
+export function parseDsModellismoProduct(p) {
+  if (!p || typeof p !== "object") return null;
+  const rawTitle = decodeHtmlEntities(p.name || "").replace(/\s*[-–—]\s*Damaged\s+packaging\b.*$/i, "").trim();
+  if (!rawTitle) return null;
+  // Filter generic placeholder titles like "Funko POP Img Pop 4", "Funko POP Star Wars POP 1", "TBD"
+  if (/\bImg\s+Pop\s+\d+\b|\bPOP\s+\d+\b|\bTBD\b/i.test(rawTitle)) return null;
+
+  const fullText = `${rawTitle} ${p.short_description || ""} ${p.description || ""}`;
+  const isFunkoNamed = /\bfunko\b|\bpop!\b|\bbitty\s+pop\b/i.test(rawTitle);
+
+  // 1. Strict Funko UPC-12 / EAN-13 with exact check-digit validation
+  let matchedUpc = "";
+  const barcodeMatches = fullText.match(/\b(?:0?889698\d{6}|0?199014\d{6})\b/g) || [];
+  for (const bc of barcodeMatches) {
+    const u = normalizeBarcodeToUpc12(bc);
+    const sku = upcToFunkoSku(u);
+    if (sku && calcUPC(sku) === u) {
+      matchedUpc = u;
+      break;
+    }
+  }
+
+  // 2. Fallback: explicit FK/FU prefix in SKU, or 5-6 digit SKU ONLY when product title explicitly names Funko
+  if (!matchedUpc) {
+    const skuRaw = String(p.sku || "").trim();
+    const fkM = skuRaw.match(/^F[KU](\d{5,6})/i);
+    if (fkM) {
+      matchedUpc = calcUPC(Number(fkM[1]));
+    } else if (isFunkoNamed && /^(?:8\d{4}|9\d{4}|10\d{4})$/.test(skuRaw)) {
+      matchedUpc = calcUPC(Number(skuRaw));
+    }
+  }
+  if (!matchedUpc) return null;
+
+  const rawImg = p.images?.[0]?.src || "";
+  const isPlaceholderImg = !rawImg || !/^https?:\/\//i.test(rawImg) || /foto[-_]?in[-_]?arrivo|placeholder|no[-_]?image|default\.image|coming[-_]?soon|missing/i.test(rawImg);
+  const priceCents = Number(p.prices?.price || 0);
+  const dsPriceEur = priceCents > 0 ? `${(priceCents / 100).toFixed(2)} €` : "";
+  const etaMatch = htmlToPlainText(fullText).match(
+    /uscita[^0-9]{0,25}(\d{1,2}[\/.-]\d{1,2}[\/.-]202\d|\b(?:gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)\s+202\d|\bQ[1-4]\s*202\d)/i
+  );
+
+  return {
+    upc: matchedUpc,
+    patch: {
+      dsTitle: rawTitle,
+      dsPriceEur,
+      dsEta: etaMatch ? normCleanText(etaMatch[1]) : "",
+      dsImageUrl: isPlaceholderImg ? "" : rawImg,
+      dsUrl: p.permalink || ""
+    }
+  };
+}
+
+async function fetchDsModellismo(eanDict, isFullBackfill = false) {
+  let ingested = 0;
+  const pageUrls = [];
+
+  // Preorders in Funko Pop (cat 439, ~2531 items total): full backfill scans all ~28 pages; regular runs scan newest 600 preorders + 200 latest additions
+  const preorderPages = isFullBackfill ? 28 : 6;
+  for (let p = 1; p <= preorderPages; p++) {
+    pageUrls.push(
+      `https://www.dsmodellismo.it/wp-json/wc/store/v1/products?category=439&stock_status=onbackorder&per_page=100&orderby=date&order=desc&page=${p}`
+    );
+  }
+  for (let p = 1; p <= 2; p++) {
+    pageUrls.push(`https://www.dsmodellismo.it/wp-json/wc/store/v1/products?category=439&per_page=100&orderby=date&order=desc&page=${p}`);
+  }
+  const extraCats = [522, 454, 476]; // Special, Bitty Pop, Altri Funko
+  for (const cat of extraCats) {
+    for (let p = 1; p <= (isFullBackfill ? 2 : 1); p++) {
+      pageUrls.push(`https://www.dsmodellismo.it/wp-json/wc/store/v1/products?category=${cat}&per_page=100&orderby=date&order=desc&page=${p}`);
+    }
+  }
+
+  // Polite concurrency of 4 requests at a time
+  const CONCURRENCY = 4;
+  for (let i = 0; i < pageUrls.length; i += CONCURRENCY) {
+    const batch = pageUrls.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      batch.map(async (url) => {
+        try {
+          const r = await fetchWithTimeout(
+            url,
+            { headers: { Accept: "application/json", "Accept-Language": "it-IT,it;q=0.9,en;q=0.8" } },
+            20000
+          );
+          if (!r.ok) return;
+          const rows = await r.json().catch(() => []);
+          if (!Array.isArray(rows) || rows.length === 0) return;
+          for (const prod of rows) {
+            const parsed = parseDsModellismoProduct(prod);
+            if (!parsed) continue;
+            mergeEanDictEntry(eanDict, parsed.upc, parsed.patch);
+            ingested++;
+          }
+        } catch (_) {}
+      })
+    );
+    if (i + CONCURRENCY < pageUrls.length) await sleep(150);
+  }
+
   return ingested;
 }
 
@@ -1683,6 +1801,7 @@ export function formatAlertCard(event) {
     r.images.slice(0, 4).forEach((u, idx) => links.push(`<a href="${escHtml(u)}">Фото ${idx + 1}</a>`));
   }
   if (r.eanLinks?.heo) links.push(`<a href="${escHtml(r.eanLinks.heo)}">Heo</a>`);
+  if (r.eanLinks?.dsmodellismo) links.push(`<a href="${escHtml(r.eanLinks.dsmodellismo)}">DSModellismo</a>`);
   if (r.eanLinks?.palletfly) links.push(`<a href="${escHtml(r.eanLinks.palletfly)}">Palletfly</a>`);
   lines.push(`<b>Ссылки:</b> ${links.join(" · ")}`);
 
@@ -2258,10 +2377,11 @@ async function scanAssignedSkus({
   return { updatedItemsMap, scannedCount, total429s, abortedBy403, stoppedByDeadline };
 }
 
-// ===================== MODE 1: PREPARE + 4 BULK EAN DBs =====================
+// ===================== MODE 1: PREPARE + 5 BULK EAN DBs =====================
 async function runPrepareMode() {
   const { itemsMap, eanDict, hasPriorBaseline } = loadState();
   const isInitialBaseline = !hasPriorBaseline;
+  const hadPriorDsData = Array.from(eanDict.values()).some((v) => Boolean(v?.dsTitle));
   await refreshRecipients(true);
 
   const knownSeriesSet = new Set();
@@ -2274,7 +2394,7 @@ async function runPrepareMode() {
       [
         `<b>ЗАПУСК ПАРАЛЛЕЛЬНОЙ ПРОВЕРКИ FUNKO (${RANGE_START}–${RANGE_END})</b>`,
         `Старт: ${escHtml(formatKztTime())}`,
-        `Потоки: <b>${TOTAL_RANGE_SHARDS} равных потоков</b> диапазона + <b>11-й поток</b> (карточки с именем в ожидании фото) + ${SKIP_EAN ? "без EAN-баз" : "5 баз EAN"}`,
+        `Потоки: <b>${TOTAL_RANGE_SHARDS} равных потоков</b> диапазона + <b>11-й поток</b> (карточки с именем в ожидании фото) + ${SKIP_EAN ? "без EAN-баз" : "6 баз EAN (включая DSModellismo.it)"}`,
         `В базе сейчас: <b>${itemsMap.size}</b> SKU. Все важные изменения и фото приходят сразу.`
       ].join("\n"),
       true
@@ -2282,31 +2402,71 @@ async function runPrepareMode() {
   }
 
   const alertMgr = createLiveAlertManager(isInitialBaseline);
-  const eanStats = { pf: 0, heo: 0, ew: 0, kd: 0, ibs: 0 };
+  const eanStats = { pf: 0, heo: 0, ds: 0, ew: 0, kd: 0, ibs: 0 };
 
   if (!SKIP_EAN) {
-    console.log("[PREPARE] Polling 4 bulk external EAN databases (Palletfly, Heo, KnihyDobrovsky, IBS)...");
-    const [pf, heo, kd, ibs] = await Promise.all([
+    console.log(`[PREPARE] Polling 5 bulk external EAN databases (Palletfly, Heo, DSModellismo [full=${!hadPriorDsData}], KnihyDobrovsky, IBS)...`);
+    const [pf, heo, ds, kd, ibs] = await Promise.all([
       fetchPalletfly(eanDict, isInitialBaseline),
       fetchHeo(eanDict, isInitialBaseline),
+      fetchDsModellismo(eanDict, isInitialBaseline || !hadPriorDsData),
       fetchKnihyDobrovsky(eanDict),
       fetchIbsAlgolia(eanDict)
     ]);
     eanStats.pf = pf;
     eanStats.heo = heo;
+    eanStats.ds = ds;
     eanStats.kd = kd;
     eanStats.ibs = ibs;
-    console.log(`[PREPARE] Bulk EAN done: PF=${pf}, Heo=${heo}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
+    console.log(`[PREPARE] Bulk EAN done: PF=${pf}, Heo=${heo}, DS=${ds}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
 
+    const firstTimeDsReveals = [];
+    let firstTimeDsEtaCount = 0;
     for (const r of itemsMap.values()) {
       if (!isDb404Kind(r.kind) || r.kind === "went_live") continue;
       const upc = r.upc || calcUPC(r.sku);
       const entry = upc ? eanDict.get(upc) : null;
       if (!entry) continue;
+      const hadNameBefore = Boolean(normCleanText(r.name) || normCleanText(r.eanName));
       const res = applyEanEntryToRecord(r, entry);
       if (res.changed && !isInitialBaseline) {
-        alertMgr.registerAlert(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
+        const isFirstDsBackfill = !hadPriorDsData && Boolean(entry.dsTitle || entry.dsImageUrl || entry.dsEta);
+        if (isFirstDsBackfill) {
+          // Avoid flooding Telegram on the very first DSModellismo backfill (both new names & newly added ETAs):
+          // save all of them to state + history.json (for /day HTML showcase) and send 1 clean summary message!
+          const histEntry = buildHistoryEntry(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
+          alertMgr.historyEvents.push(histEntry);
+          if (!hadNameBefore || res.changes.some((c) => c.field === "Имя (EAN)")) {
+            firstTimeDsReveals.push({ sku: r.sku, series: r.series || "", name: r.eanName || "" });
+          } else {
+            firstTimeDsEtaCount++;
+          }
+        } else {
+          alertMgr.registerAlert(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
+        }
       }
+    }
+
+    if ((firstTimeDsReveals.length > 0 || firstTimeDsEtaCount > 0) && TG_BOT_TOKEN && activeRecipients.size > 0) {
+      firstTimeDsReveals.sort((a, b) => b.sku - a.sku);
+      const sampleLines = firstTimeDsReveals
+        .slice(0, 20)
+        .map((x) => `• <code>${x.sku}</code> <b>${escHtml(x.name)}</b>${x.series ? ` <i>(${escHtml(x.series)})</i>` : ""}`);
+      await sendTelegramText(
+        [
+          `<b>ПОДКЛЮЧЕНА НОВАЯ БАЗА DSMODELLISMO.IT — ПЕРВИЧНАЯ РАСШИФРОВКА</b>`,
+          `Новых и уточнённых имён: <b>${firstTimeDsReveals.length}</b>${firstTimeDsEtaCount > 0 ? ` · Дополнено дат релиза (ETA) и фото: <b>${firstTimeDsEtaCount}</b>` : ""}`,
+          "<i>Чтобы не заваливать чат сотней отдельных постов, первичный импорт собран в одно сообщение. Все карточки уже записаны в базу, подключены в 11-й поток ожидания фото и будут доступны в HTML-сводке /day сразу после завершения прохода.</i>",
+          "",
+          ...sampleLines,
+          firstTimeDsReveals.length > 20 ? `<i>... и ещё ${firstTimeDsReveals.length - 20} шт. (полная витрина — в /day)</i>` : "",
+          "",
+          "<i>Со следующего прогона каждое новое появление на DSModellismo.it будет приходить отдельным постом сразу.</i>"
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        true
+      );
     }
   }
 
@@ -2554,7 +2714,7 @@ async function runMergeMode() {
     `<b>ПРОВЕРКА FUNKO ЗАВЕРШЕНА (${RANGE_START}–${RANGE_END})</b>`,
     `Завершено: ${escHtml(formatKztTime())} (за <b>${durationMin} мин</b> в ${completedShardIds.length}/${expectedShards} потоках)`,
     `Проверено SKU: <b>${totalScanned}</b> · Пауз 429: ${total429s}`,
-    `5 баз EAN: Heo ${eanStats.heo || 0} · PF ${eanStats.pf || 0} · EW ${eanStats.ew || 0} · KD ${eanStats.kd || 0} · IBS ${eanStats.ibs || 0}`,
+    `6 баз EAN: Heo ${eanStats.heo || 0} · PF ${eanStats.pf || 0} · DS ${eanStats.ds || 0} · EW ${eanStats.ew || 0} · KD ${eanStats.kd || 0} · IBS ${eanStats.ibs || 0}`,
     "",
     totalAlerts > 0 || allBoxOnly.length > 0
       ? `<b>Итоги прохода:</b> отправлено карточек — <b>${totalAlerts}</b>${allBoxOnly.length > 0 ? `, смен только номера коробки — <b>${allBoxOnly.length}</b>` : ""}.`
@@ -2593,17 +2753,20 @@ async function runSingleMode() {
   }
 
   const alertMgr = createLiveAlertManager(isInitialBaseline);
-  const eanStats = { pf: 0, heo: 0, ew: 0, kd: 0, ibs: 0 };
+  const hadPriorDsData = Array.from(eanDict.values()).some((v) => Boolean(v?.dsTitle));
+  const eanStats = { pf: 0, heo: 0, ds: 0, ew: 0, kd: 0, ibs: 0 };
 
   if (!SKIP_EAN) {
-    const [pf, heo, kd, ibs] = await Promise.all([
+    const [pf, heo, ds, kd, ibs] = await Promise.all([
       fetchPalletfly(eanDict, isInitialBaseline),
       fetchHeo(eanDict, isInitialBaseline),
+      fetchDsModellismo(eanDict, isInitialBaseline || !hadPriorDsData),
       fetchKnihyDobrovsky(eanDict),
       fetchIbsAlgolia(eanDict)
     ]);
     eanStats.pf = pf;
     eanStats.heo = heo;
+    eanStats.ds = ds;
     eanStats.kd = kd;
     eanStats.ibs = ibs;
     for (const r of itemsMap.values()) {
