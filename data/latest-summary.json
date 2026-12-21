@@ -19,7 +19,7 @@
     "pb": 136,
     "mc": 1321,
     "inn": 657,
-    "dk": 153,
+    "dk": 527,
     "ew": 56,
     "kd": 4,
     "ibs": 56
@@ -27,10 +27,10 @@
   "dbTotals": {
     "db404": 8342,
     "withPhotos": 87,
-    "withExtra": 2389,
-    "plainOnly": 5861,
-    "limitedCount": 104,
-    "eanDecodedCount": 912,
+    "withExtra": 2492,
+    "plainOnly": 5758,
+    "limitedCount": 106,
+    "eanDecodedCount": 1008,
     "eanDictSize": 4371
   },
   "alertsSentCount": 0,
