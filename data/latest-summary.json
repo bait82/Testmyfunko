@@ -1,7 +1,7 @@
 {
-  "finishedAt": "2026-12-23T01:03:13.824Z",
-  "finishedAtKzt": "23.12.2026 06:03 KZT",
-  "durationMin": 33,
+  "finishedAt": "2026-12-23T03:03:14.084Z",
+  "finishedAtKzt": "23.12.2026 08:03 KZT",
+  "durationMin": 32,
   "parallelShardsCompleted": 11,
   "isInitialBaseline": false,
   "range": [
@@ -16,9 +16,9 @@
     "pf": 598,
     "heo": 1402,
     "ds": 944,
-    "pb": 136,
+    "pb": 0,
     "mc": 1346,
-    "inn": 651,
+    "inn": 654,
     "dk": 552,
     "ew": 49,
     "kd": 4,
