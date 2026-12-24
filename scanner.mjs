@@ -40,6 +40,8 @@ const WORKER_COUNT = Math.min(8, Math.max(1, Number(process.env.WORKER_COUNT || 
 const BASE_STAGGER_SEC = Math.max(0.1, Number(process.env.BASE_STAGGER_SEC || 1.65));
 const MAX_RUNTIME_MIN = Math.max(5, Number(process.env.MAX_RUNTIME_MIN || 150));
 const MAX_INDIVIDUAL_ALERTS = Math.max(5, Number(process.env.MAX_INDIVIDUAL_ALERTS || 120));
+const MAX_HIGH_PRIORITY_ALERTS = Math.max(MAX_INDIVIDUAL_ALERTS, Number(process.env.MAX_HIGH_PRIORITY_ALERTS || 260));
+const MAX_PLAIN_PER_SERIES = Math.max(2, Number(process.env.MAX_PLAIN_PER_SERIES || 6));
 
 const SKIP_EAN = String(process.env.SKIP_EAN || "").toLowerCase() === "true";
 const TEST_TELEGRAM_ONLY = String(process.env.TEST_TELEGRAM_ONLY || "").toLowerCase() === "true";
@@ -106,6 +108,46 @@ function normCleanText(s) {
     .replace(/[\u200B-\u200D\uFEFF]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+export function cleanFunkoOfficialName(raw) {
+  let s = normCleanText(decodeHtmlEntities(raw || ""));
+  if (!s) return "";
+  // Strip SFCC page-title suffix like " | Funko" or "| Funko.com"
+  s = s.replace(/\s*\|\s*Funko(?:\.com)?\s*$/i, "").trim();
+  s = s.replace(/^[\|\-–—:]+\s*/, "").replace(/\s*[\|\-–—:]+$/, "").trim();
+  if (s.length < 2) return "";
+  if (/^(?:funko(?:\.com)?|null|undefined|n\/a|tbd|none)$/i.test(s)) return "";
+  return s;
+}
+
+export function isInternalFunkoStaffNote(raw) {
+  const s = normCleanText(raw || "");
+  if (!s) return false;
+  return /^(?:vaulting\s+for\b|do\s+not\s+reactivate\b|item\s+is\s+on\s+20\d\d\s+q[1-4]\s+vault)/i.test(s) ||
+    /\bvault(?:ed|ing)\s+list\b/i.test(s) ||
+    /\bdo\s+not\s+publish\b|\blicense\s+lock\b/i.test(s);
+}
+
+export function extractNameFromShortDescription(rawShortDesc) {
+  const plain = htmlToPlainText(rawShortDesc || "");
+  if (!plain || plain.includes("\n")) return "";
+  const s = cleanFunkoOfficialName(plain);
+  if (!s || s.length < 4 || s.length > 120) return "";
+  if (isInternalFunkoStaffNote(s)) return "";
+  // Reject prose descriptions / multi-sentence copy
+  if (/\.\s+[A-Z]/.test(s) || /^(?:collect|add|bring|join|celebrate|expand|welcome|complete|vinyl\s+figure\s+is|an?\s+)/i.test(s)) {
+    return "";
+  }
+  // Accept ONLY clear Funko product-line title patterns (e.g. "Pop! Ahsoka Tano (Peridea) (Glow)", "Pop! & Buddy ...", "Bitty Pop! ...")
+  if (
+    /^(?:pop!|bitty\s+pop!|pocket\s+pop!|super\s+pop!|jumbo\s+pop!|deluxe\s+pop!|mystery\s+(?:mini|bitty\s+pop!?|pop!?)|vinyl\s+(?:soda|gold)|funko\s+(?:soda|gold|plush|fusion|pop!?|bitty)|loungefly|plush\b|keychain\b|advent\s+calendar|countdown\s+calendar)/i.test(
+      s
+    )
+  ) {
+    return s;
+  }
+  return "";
 }
 
 function normalizeSeriesKey(s) {
@@ -201,6 +243,14 @@ export function isRegularStoreOrExclusiveFlag(s) {
 
 function sanitizeLegacyRecordLimited(item) {
   if (!item || typeof item !== "object") return item;
+  if (item.name) {
+    const cleaned = cleanFunkoOfficialName(item.name);
+    if (cleaned !== item.name) item.name = cleaned;
+  }
+  if (!item.name && item.description) {
+    const fromShort = extractNameFromShortDescription(item.description);
+    if (fromShort) item.name = fromShort;
+  }
   if (isRegularStoreOrExclusiveFlag(item.loyaltyExclusiveFlag)) {
     if (!item.exclusivity && /exclusive/i.test(item.loyaltyExclusiveFlag)) {
       item.exclusivity = normCleanText(item.loyaltyExclusiveFlag);
@@ -297,14 +347,24 @@ export function detectRecordUpdates(prev, next) {
     });
   }
 
-  const prevName = normCleanText(prev.name);
-  const nextName = normCleanText(next.name);
+  const prevName = cleanFunkoOfficialName(prev.name);
+  const nextName = cleanFunkoOfficialName(next.name);
+  const prevEanName = normCleanText(prev.eanName);
   if (prevName !== nextName && nextName) {
+    const beforeLabel = prevName
+      ? prevName
+      : prevEanName
+      ? `по EAN: ${prevEanName}`
+      : "не было";
     diffs.push({
       field: "Имя",
-      before: prevName || "не было",
+      before: beforeLabel,
       after: nextName,
-      summary: prevName ? `Изменилось имя: «${prevName}» -> «${nextName}»` : `Добавлено официальное имя: «${nextName}»`
+      summary: prevName
+        ? `Изменилось имя: «${prevName}» -> «${nextName}»`
+        : prevEanName
+        ? `Появилось официальное имя Funko: «${nextName}» (ранее по EAN: «${prevEanName}»)`
+        : `Добавлено официальное имя: «${nextName}»`
     });
   }
 
@@ -426,7 +486,7 @@ export function detectRecordUpdates(prev, next) {
 
   const prevDesc = normCleanText(prev.description);
   const nextDesc = normCleanText(next.description);
-  if (!prevDesc && nextDesc) {
+  if (!prevDesc && nextDesc && !isInternalFunkoStaffNote(nextDesc) && nextDesc !== nextName) {
     diffs.push({
       field: "Описание",
       before: "не было",
@@ -610,6 +670,43 @@ function buildHistoryEntry(sku, type, rec, notes, changes = [], newImages = [], 
     eanEta: rec.eanExactEta || "",
     pdpLink: rec.pdpLink || `${FUNKO_ORIGIN}/${sku}.html`
   };
+}
+
+export function appendChangeLogEntry(item, ev) {
+  if (!item || !ev || !ev.ts) return;
+  if (!Array.isArray(item.changeLog)) item.changeLog = [];
+  const compactChanges = Array.isArray(ev.changes)
+    ? ev.changes
+        .map((c) => [normCleanText(c.field), normCleanText(c.before), normCleanText(c.after)])
+        .filter((c) => c[0] || c[2])
+    : [];
+  const compactNotes =
+    compactChanges.length > 0
+      ? []
+      : Array.isArray(ev.notes)
+      ? ev.notes.map((n) => normCleanText(n)).filter(Boolean).slice(0, 6)
+      : [];
+  if (compactChanges.length === 0 && compactNotes.length === 0 && !ev.type) return;
+
+  const tsMin = String(ev.ts).slice(0, 16);
+  const sig = `${ev.type || "field_update"}|${JSON.stringify(compactChanges)}|${JSON.stringify(compactNotes)}|${tsMin}`;
+  const exists = item.changeLog.some((x) => {
+    const xSig = `${x.t || "field_update"}|${JSON.stringify(x.c || [])}|${JSON.stringify(x.n || [])}|${String(x.ts || "").slice(0, 16)}`;
+    return xSig === sig;
+  });
+  if (!exists) {
+    const entry = { ts: ev.ts, t: ev.type || "field_update" };
+    if (compactChanges.length > 0) entry.c = compactChanges;
+    if (compactNotes.length > 0) entry.n = compactNotes;
+    item.changeLog.push(entry);
+    item.changeLog.sort((a, b) => Date.parse(b.ts || 0) - Date.parse(a.ts || 0));
+    if (item.changeLog.length > 200) item.changeLog.length = 200;
+  }
+  const evMs = Date.parse(ev.ts);
+  const fsMs = Date.parse(item.firstSeenAt || "");
+  if (!Number.isNaN(evMs) && (Number.isNaN(fsMs) || evMs < fsMs)) {
+    item.firstSeenAt = ev.ts;
+  }
 }
 
 // ===================== 10 VERIFIED EAN DATABASES (9 SERVER + DOBRÉ-KNIHY SYNC) =====================
@@ -1796,6 +1893,12 @@ function parseSkuResponse(sku, httpStatus, data, inSitemap, prevRec, eanDict) {
       ? `${p.dropsAtObj.formattedDropDate} ${p.dropsAtObj.formattedDropTime || ""} ${p.dropsAtObj.timeZone || ""}`.trim()
       : "";
 
+  const officialName =
+    cleanFunkoOfficialName(p.productName) ||
+    cleanFunkoOfficialName(p.productTitle) ||
+    extractNameFromShortDescription(p.shortDescription);
+  const wasTrackedBefore = Boolean(prevRec && isDb404Kind(prevRec.kind));
+
   const rec = {
     sku,
     kind: "404_plain",
@@ -1803,7 +1906,7 @@ function parseSkuResponse(sku, httpStatus, data, inSitemap, prevRec, eanDict) {
     online: Boolean(p.online),
     wentLiveFrom404: Boolean(p.online && wasTracked404),
     inSitemap: Boolean(inSitemap),
-    name: normCleanText(p.productName || p.productTitle || ""),
+    name: officialName,
     boxNumber: normCleanText(p.boxNumber || ""),
     series: normCleanText(p.series || ""),
     license: normCleanText(p.license || ""),
@@ -1853,6 +1956,8 @@ function parseSkuResponse(sku, httpStatus, data, inSitemap, prevRec, eanDict) {
     eanHasGitdHint: prevRec?.eanHasGitdHint || false,
     eanHasFlockedHint: prevRec?.eanHasFlockedHint || false,
     eanLinks: prevRec?.eanLinks || {},
+    firstSeenAt: wasTrackedBefore ? prevRec?.firstSeenAt || prevRec?.checkedAt || now : now,
+    changeLog: Array.isArray(prevRec?.changeLog) ? prevRec.changeLog.slice() : [],
     checkedAt: now
   };
 
@@ -2212,7 +2317,8 @@ export function formatAlertCard(event) {
   const r = event.rec;
   const changes = event.changes || [];
   const notes = event.notes || [];
-  const hasNameDiff = changes.some((c) => c.field === "Имя");
+  const nameDiffObj = changes.find((c) => c.field === "Имя");
+  const hasNameDiff = Boolean(nameDiffObj);
 
   let headline = "ОБНОВИЛИСЬ ДАННЫЕ КАРТОЧКИ (404)";
   if (event.type === "new_photo_leak") headline = "НОВЫЙ СЛИВ С ОФИЦИАЛЬНЫМ ФОТО (404)";
@@ -2222,7 +2328,11 @@ export function formatAlertCard(event) {
   else if (event.type === "new_series_figure") headline = `НОВАЯ СЕРИЯ НА FUNKO: ${r.series || "БЕЗ НАЗВАНИЯ"} (404)`;
   else if (event.type === "new_figure_in_series") headline = "НОВАЯ СКОРАЯ ФИГУРКА В БАЗЕ (404)";
   else if (event.type === "ean_unlocked") headline = "РАСКРЫТО НАЗВАНИЕ ЧЕРЕЗ БАЗЫ EAN (404)";
-  else if (event.type === "field_update" && hasNameDiff) headline = "ДОБАВЛЕНО НАЗВАНИЕ ФИГУРКИ (404)";
+  else if (event.type === "field_update" && hasNameDiff) {
+    headline = nameDiffObj?.before && nameDiffObj.before !== "не было"
+      ? "ОБНОВЛЕНО ОФИЦИАЛЬНОЕ ИМЯ (404)"
+      : "ДОБАВЛЕНО НАЗВАНИЕ ФИГУРКИ (404)";
+  }
   else if (event.type === "new_extra_data") headline = "НОВАЯ 404-КАРТОЧКА С ДАННЫМИ";
 
   const displayTitle = r.name || r.eanName || (r.series ? `${r.series} (имя пока скрыто)` : `Скрытая карточка SKU ${r.sku}`);
@@ -2360,18 +2470,55 @@ export function formatBoxOnlySummary(boxUpdates) {
   return lines.join("\n");
 }
 
-function formatOverflowDigest(overflowEvents) {
+export function formatOverflowDigest(overflowEvents) {
   if (!Array.isArray(overflowEvents) || overflowEvents.length === 0) return "";
   const lines = [];
   lines.push(`<b>ДОПОЛНИТЕЛЬНЫЕ ОБНОВЛЕНИЯ ЗА ПРОХОД (${overflowEvents.length} шт.)</b>`);
+  lines.push("<i>Массовые добавления сгруппированы по сериям, чтобы ничего не потерялось:</i>");
   lines.push("");
-  for (const ev of overflowEvents.slice(0, 50)) {
-    const r = ev.rec;
-    const label = r.name || r.eanName || r.series || `SKU ${r.sku}`;
-    const note = ev.notes?.[0] ? ` — ${ev.notes[0]}` : "";
-    lines.push(`• <code>${r.sku}</code> <b>${escHtml(label)}</b>${escHtml(note)}`);
+
+  const groups = new Map();
+  for (const ev of overflowEvents) {
+    const r = ev.rec || {};
+    const serKey = normCleanText(r.series) || "Без серии";
+    let g = groups.get(serKey);
+    if (!g) {
+      g = { series: serKey, items: [], hasNewSeries: false, hasImportant: false };
+      groups.set(serKey, g);
+    }
+    if (ev.isNewSeries || ev.type === "new_series_figure") g.hasNewSeries = true;
+    if (r.hasPhotos || r.isLimited || r.name || r.eanName) g.hasImportant = true;
+    g.items.push(ev);
   }
-  if (overflowEvents.length > 50) lines.push(`<i>... и ещё ${overflowEvents.length - 50} шт.</i>`);
+
+  const sortedGroups = Array.from(groups.values()).sort((a, b) => {
+    if (a.hasNewSeries !== b.hasNewSeries) return a.hasNewSeries ? -1 : 1;
+    if (a.hasImportant !== b.hasImportant) return a.hasImportant ? -1 : 1;
+    return b.items.length - a.items.length;
+  });
+
+  for (const g of sortedGroups) {
+    const skus = g.items.map((x) => Number(x.rec?.sku || 0)).filter(Boolean);
+    const minSku = skus.length ? Math.min(...skus) : 0;
+    const maxSku = skus.length ? Math.max(...skus) : 0;
+    const tag = g.hasNewSeries ? " [НОВАЯ СЕРИЯ]" : "";
+
+    if (g.items.length > 3 && !g.hasImportant) {
+      const rangeText = minSku === maxSku ? `SKU ${minSku}` : `SKU ${minSku}–${maxSku}`;
+      lines.push(`• <b>${escHtml(g.series)}</b>${tag} — <b>${g.items.length} шт.</b> (${rangeText})`);
+    } else {
+      for (const ev of g.items.slice(0, 12)) {
+        const r = ev.rec || {};
+        const label = r.name || r.eanName || r.series || `SKU ${r.sku}`;
+        const note = ev.notes?.[0] ? ` — ${ev.notes[0]}` : "";
+        lines.push(`• <code>${r.sku}</code> <b>${escHtml(label)}</b>${ev.isNewSeries ? " <b>[НОВАЯ СЕРИЯ]</b>" : ""}${escHtml(note)}`);
+      }
+      if (g.items.length > 12) {
+        lines.push(`  <i>... и ещё ${g.items.length - 12} шт. в серии «${escHtml(g.series)}» (SKU ${minSku}–${maxSku})</i>`);
+      }
+    }
+  }
+
   return lines.join("\n");
 }
 
@@ -2473,7 +2620,9 @@ function createLiveAlertManager(isInitialBaseline) {
   const overflowAlerts = [];
   const liveTgQueue = [];
   const sentNotesBySku = new Map();
+  const seriesPlainSentCount = new Map();
   let liveSentCount = 0;
+  let highPrioritySentCount = 0;
   let tgDrainingPromise = null;
 
   const PRIORITY = {
@@ -2574,7 +2723,33 @@ function createLiveAlertManager(isInitialBaseline) {
     pushLiveEventToWorker(histEntry);
 
     const evObj = { type, rec: recSnap, notes: freshNotes, changes: freshChanges, newImages: [...newImages], isNewSeries };
-    if (liveSentCount < MAX_INDIVIDUAL_ALERTS) {
+    const isHighPriority = Boolean(
+      isNewSeries ||
+        type === "new_series_figure" ||
+        type === "new_photo_leak" ||
+        type === "got_photos" ||
+        type === "went_live" ||
+        type === "limited_update"
+    );
+
+    // Prevent bulk unnamed 404_plain dumps in a single series (e.g. 300x NFL) from starving other series!
+    let throttledBySeriesFlood = false;
+    if ((type === "new_series_figure" || type === "new_figure_in_series") && !recSnap.name && !recSnap.eanName && !recSnap.hasPhotos) {
+      const sKey = normalizeSeriesKey(recSnap.series) || "__noseries__";
+      const sentInSeries = seriesPlainSentCount.get(sKey) || 0;
+      if (!isHighPriority && sentInSeries >= MAX_PLAIN_PER_SERIES) {
+        throttledBySeriesFlood = true;
+      } else {
+        seriesPlainSentCount.set(sKey, sentInSeries + 1);
+      }
+    }
+
+    if (isHighPriority && highPrioritySentCount < MAX_HIGH_PRIORITY_ALERTS) {
+      highPrioritySentCount++;
+      liveSentCount++;
+      liveTgQueue.push(evObj);
+      kickDrain();
+    } else if (!throttledBySeriesFlood && liveSentCount < MAX_INDIVIDUAL_ALERTS) {
       liveSentCount++;
       liveTgQueue.push(evObj);
       kickDrain();
@@ -3186,13 +3361,36 @@ async function runMergeMode() {
         }
       }
       for (const item of sh.updatedItems || []) {
-        itemsMap.set(Number(item.sku), item);
+        const skuNum = Number(item.sku);
+        const existing = itemsMap.get(skuNum);
+        if (existing && Array.isArray(existing.changeLog) && existing.changeLog.length > 0 && isDb404Kind(item.kind)) {
+          if (!Array.isArray(item.changeLog)) item.changeLog = [];
+          for (const oldEv of existing.changeLog) {
+            const cObjs = Array.isArray(oldEv.c) ? oldEv.c.map((x) => ({ field: x[0], before: x[1], after: x[2] })) : [];
+            appendChangeLogEntry(item, { ts: oldEv.ts, type: oldEv.t, changes: cObjs, notes: oldEv.n || [] });
+          }
+        }
+        if (existing?.firstSeenAt && isDb404Kind(item.kind)) {
+          const exMs = Date.parse(existing.firstSeenAt);
+          const itMs = Date.parse(item.firstSeenAt || "");
+          if (!Number.isNaN(exMs) && (Number.isNaN(itMs) || exMs < itMs)) item.firstSeenAt = existing.firstSeenAt;
+        }
+        itemsMap.set(skuNum, item);
       }
       if (Array.isArray(sh.historyEvents)) allNewHistory.push(...sh.historyEvents);
       if (Array.isArray(sh.boxOnlyUpdates)) allBoxOnly.push(...sh.boxOnlyUpdates);
       if (Array.isArray(sh.overflowAlerts)) allOverflow.push(...sh.overflowAlerts);
     } catch (e) {
       console.error(`[MERGE] Failed reading ${file}:`, e.message);
+    }
+  }
+
+  if (base.hasPriorBaseline) {
+    for (const ev of allNewHistory) {
+      const targetItem = itemsMap.get(Number(ev?.sku));
+      if (targetItem && isDb404Kind(targetItem.kind)) {
+        appendChangeLogEntry(targetItem, ev);
+      }
     }
   }
 
@@ -3384,6 +3582,15 @@ async function runSingleMode() {
     alertsSentCount: alertMgr.alertsMap.size,
     boxOnlyUpdatesCount: alertMgr.boxOnlyUpdates.length
   };
+
+  if (!isInitialBaseline) {
+    for (const ev of alertMgr.historyEvents) {
+      const targetItem = itemsMap.get(Number(ev?.sku));
+      if (targetItem && isDb404Kind(targetItem.kind)) {
+        appendChangeLogEntry(targetItem, ev);
+      }
+    }
+  }
 
   if (!DRY_RUN) {
     saveState(itemsMap, eanDict, summaryObj);

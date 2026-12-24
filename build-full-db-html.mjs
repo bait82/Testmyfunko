@@ -852,10 +852,47 @@ a { color: var(--accent-text); }
 
 
 // ===================== FULL DATABASE (/db) MOBILE EDITORIAL HTML EXPORTER =====================
+const HIST_TYPES = [
+  ["new_photo_leak", "НОВЫЙ СЛИВ С ФОТО", "ht-photo"],
+  ["got_photos", "ДОБАВЛЕНЫ ФОТО", "ht-photo"],
+  ["went_live", "ВЫШЛА НА САЙТ", "ht-live"],
+  ["limited_update", "ЛИМИТКА / ТИРАЖ", "ht-lim"],
+  ["new_series_figure", "НОВАЯ СЕРИЯ", "ht-series"],
+  ["field_update", "ОБНОВЛЕНИЕ ДАННЫХ", "ht-field"],
+  ["ean_unlocked", "РАСКРЫТА ПО EAN", "ht-ean"],
+  ["new_extra_data", "НОВАЯ 404 С ДАННЫМИ", "ht-new"],
+  ["new_figure_in_series", "НОВАЯ ФИГУРКА", "ht-new"],
+  ["box_only_update", "НОМЕР КОРОБКИ", "ht-box"],
+  ["new_plain_stub", "НОВАЯ 404", "ht-new"]
+];
+const HIST_TYPE_IDX = new Map(HIST_TYPES.map((t, idx) => [t[0], idx]));
+
+function toUnixMin(isoStr) {
+  const ms = Date.parse(isoStr || "");
+  return Number.isNaN(ms) ? 0 : Math.floor(ms / 60000);
+}
+
 export function buildFullDbHtmlPackage(stateData, options = {}) {
   const rawItems = Array.isArray(stateData?.items) ? stateData.items : [];
+  const externalHistoryEvents = Array.isArray(options.historyEvents) ? options.historyEvents : [];
   const validInitialTabs = new Set(["all", "named", "photos", "limited", "chase", "glow", "flocked", "eta", "unnamed", "live"]);
   const initialTab = validInitialTabs.has(options.initialTab) ? options.initialTab : "all";
+
+  // Pre-index external history.json events by SKU for full timeline merge
+  const extHistBySku = new Map();
+  for (let i = 0; i < externalHistoryEvents.length; i++) {
+    const ev = externalHistoryEvents[i];
+    const s = Number(ev?.sku);
+    if (!s || !ev?.ts) continue;
+    let arr = extHistBySku.get(s);
+    if (!arr) {
+      arr = [];
+      extHistBySku.set(s, arr);
+    }
+    arr.push(ev);
+  }
+  const historyPayloadMap = {};
+  let withHistoryCount = 0;
 
   const seriesDict = [];
   const seriesIdxMap = new Map();
@@ -981,6 +1018,53 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
       if (hasEta) etaCount++;
     }
 
+    // Collect & deduplicate complete chronological update history for this SKU (state.changeLog + history.json)
+    const skuHistRaw = [];
+    const seenHistSig = new Set();
+    let earliestMin = toUnixMin(r.firstSeenAt);
+    const checkedMin = toUnixMin(r.checkedAt);
+    const pushHistEvent = (tsIso, typeKey, changesArr, notesArr) => {
+      const uMin = toUnixMin(tsIso);
+      if (!uMin) return;
+      if (!earliestMin || uMin < earliestMin) earliestMin = uMin;
+      const tIdx = HIST_TYPE_IDX.has(typeKey) ? HIST_TYPE_IDX.get(typeKey) : 5;
+      const cleanC = Array.isArray(changesArr)
+        ? changesArr
+            .map((c) => (Array.isArray(c) ? [String(c[0] || "").trim(), String(c[1] || "").trim(), String(c[2] || "").trim()] : [String(c?.field || "").trim(), String(c?.before || "").trim(), String(c?.after || "").trim()]))
+            .filter((c) => c[0] || c[2])
+        : [];
+      const cleanN =
+        cleanC.length > 0
+          ? []
+          : Array.isArray(notesArr)
+          ? notesArr.map((n) => String(n || "").trim()).filter(Boolean).slice(0, 6)
+          : [];
+      const sig = `${uMin}|${tIdx}|${JSON.stringify(cleanC)}|${JSON.stringify(cleanN)}`;
+      if (seenHistSig.has(sig)) return;
+      seenHistSig.add(sig);
+      skuHistRaw.push(cleanN.length > 0 ? [uMin, tIdx, cleanC, cleanN] : [uMin, tIdx, cleanC]);
+    };
+
+    if (Array.isArray(r.changeLog)) {
+      for (let hi = 0; hi < r.changeLog.length; hi++) {
+        const ce = r.changeLog[hi];
+        if (ce && ce.ts) pushHistEvent(ce.ts, ce.t || "field_update", ce.c || [], ce.n || []);
+      }
+    }
+    const extList = extHistBySku.get(sku);
+    if (extList) {
+      for (let hi = 0; hi < extList.length; hi++) {
+        const ee = extList[hi];
+        pushHistEvent(ee.ts, ee.type || "field_update", ee.changes || [], ee.notes || []);
+      }
+    }
+    skuHistRaw.sort((a, b) => b[0] - a[0]);
+    const hasHistory = skuHistRaw.length > 0;
+    if (hasHistory) {
+      historyPayloadMap[sku] = skuHistRaw;
+      if (!isWentLive) withHistoryCount++;
+    }
+
     let flags = 0;
     if (hasPhotos) flags |= 1;
     if (hasName) flags |= 2;
@@ -991,6 +1075,7 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
     if (isWentLive) flags |= 64;
     if (hasEta) flags |= 128;
     if (cleanExcl) flags |= 256;
+    if (hasHistory) flags |= 512;
 
     const meta = {};
     if (imgs.length > 0) meta.im = imgs;
@@ -1003,6 +1088,9 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
     if (r.specialFeature) meta.sf = String(r.specialFeature).trim();
     if (r.figureHeight) meta.fh = String(r.figureHeight).trim();
     if (r.pdpLink && r.pdpLink !== `https://funko.com/${sku}.html`) meta.pl = r.pdpLink;
+    if (earliestMin) meta.fs = earliestMin;
+    if (checkedMin) meta.ck = checkedMin;
+    if (hasHistory) meta.lu = skuHistRaw[0][0];
     if (r.eanLinks && typeof r.eanLinks === "object") {
       const activeLinks = [];
       for (const [lk, lv] of Object.entries(r.eanLinks)) {
@@ -1127,6 +1215,8 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
     S: seriesDict,
     R: sourceDict,
     D: rows,
+    H: historyPayloadMap,
+    HT: HIST_TYPES.map((t) => [t[1], t[2]]),
     initTab: initialTab
   };
 
@@ -1387,6 +1477,166 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
 .drawer-link:hover { border-color: var(--accent); color: var(--accent-text); }
 .drawer-link.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 
+/* Per-Card Collapsible Update History */
+.drawer-hist-bar {
+  margin-top: 11px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--hair);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.hist-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--hair);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, color 0.14s;
+}
+.hist-toggle-btn:hover { border-color: var(--accent); color: var(--accent-text); }
+.hist-toggle-btn[aria-expanded="true"] {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent-text);
+}
+.hist-cnt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--hair-soft);
+  color: var(--mute);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 700;
+}
+.hist-cnt.has-upd {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.hist-arrow { font-size: 11px; opacity: 0.78; }
+.drawer-hist-body {
+  margin-top: 10px;
+  background: var(--paper);
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.drawer-hist-body[hidden] { display: none; }
+.hist-meta-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px 12px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--hair-soft);
+  font-size: 11.5px;
+  color: var(--mute);
+  font-family: 'JetBrains Mono', monospace;
+}
+.hist-meta-head strong { color: var(--ink); font-family: inherit; font-size: 12.5px; }
+.hist-empty {
+  font-size: 12.5px;
+  color: var(--mute);
+  padding: 4px 0;
+  line-height: 1.45;
+}
+.hist-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.hist-ev { position: relative; }
+.hist-ev::before {
+  content: "";
+  position: absolute;
+  left: -17px;
+  top: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--paper);
+}
+.hist-ev-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  margin-bottom: 4px;
+}
+.hist-ts {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--mute);
+}
+.hist-badge {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--hair-soft);
+  background: var(--surface);
+  color: var(--ink2);
+  letter-spacing: 0.02em;
+}
+.hist-badge.ht-photo, .hist-badge.ht-live { background: var(--glow-bg); border-color: var(--glow-border); color: var(--glow-text); }
+.hist-badge.ht-lim { background: var(--accent-2-bg); border-color: var(--accent-2-border); color: var(--accent-2-text); }
+.hist-badge.ht-series { background: var(--spec-bg); border-color: var(--spec-border); color: var(--spec-text); }
+.hist-badge.ht-ean, .hist-badge.ht-field { background: var(--accent-bg); border-color: var(--accent-border); color: var(--accent-text); }
+.hist-diffs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.hist-diff-row { word-break: break-word; }
+.hist-field { font-weight: 700; color: var(--ink2); margin-right: 4px; }
+.hist-before {
+  display: inline;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-2-bg);
+  color: var(--accent-2-text);
+  text-decoration: line-through;
+  font-size: 12px;
+}
+.hist-arr { color: var(--mute); margin: 0 5px; font-weight: 700; }
+.hist-after {
+  display: inline;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--glow-bg);
+  color: var(--glow-text);
+  font-weight: 600;
+  font-size: 12px;
+}
+.hist-note { color: var(--ink2); }
+
 .more-in-ser {
   padding: 8px 14px;
   background: var(--surface);
@@ -1534,6 +1784,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
         <select id="sortSelect" class="flt-select" aria-label="Вид и сортировка">
           <option value="grouped_alpha">По сериям (алфавит A–Z)</option>
           <option value="grouped_rich">По сериям (сначала с фото и именами)</option>
+          <option value="recent_upd">Списком: по последнему обновлению</option>
           <option value="photos">Списком: сначала с фото и именем</option>
           <option value="sku_desc">Списком: новые SKU сверху</option>
           <option value="sku_asc">Списком: старые SKU сверху</option>
@@ -1625,6 +1876,8 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
   var S = PAYLOAD.S;
   var R = PAYLOAD.R;
   var D = PAYLOAD.D;
+  var H = PAYLOAD.H || {};
+  var HT = PAYLOAD.HT || [];
   var FUNKO_JSON = "${FUNKO_JSON_BASE}";
 
   var searchInput = document.getElementById("searchInput");
@@ -1725,6 +1978,62 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  function formatKztFromMin(uMin) {
+    if (!uMin) return "—";
+    var d = new Date(uMin * 60000 + 5 * 3600000);
+    var pad = function(n) { return n < 10 ? "0" + n : String(n); };
+    return pad(d.getUTCDate()) + "." + pad(d.getUTCMonth() + 1) + "." + d.getUTCFullYear() + " " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes()) + " KZT";
+  }
+
+  function renderCardHistoryHtml(row) {
+    var sku = row[0], m = row[8] || {};
+    var list = H[sku] || [];
+    var out = '<div class="hist-meta-head"><strong>История обновлений карточки</strong><span>';
+    if (m.fs) out += 'В базе с ' + esc(formatKztFromMin(m.fs));
+    if (list.length > 0) out += (m.fs ? ' · ' : '') + 'Событий: ' + list.length;
+    out += '</span></div>';
+
+    if (list.length === 0) {
+      out += '<div class="hist-empty">Изменений по этой карточке пока не зафиксировано.' + (m.ck ? ' Последняя проверка: <b>' + esc(formatKztFromMin(m.ck)) + '</b>.' : '') + '</div>';
+      return out;
+    }
+
+    out += '<ul class="hist-timeline">';
+    for (var i = 0; i < list.length; i++) {
+      var ev = list[i];
+      var uMin = ev[0], tIdx = ev[1], changes = ev[2] || [], notes = ev[3] || [];
+      var tMeta = HT[tIdx] || ["ОБНОВЛЕНИЕ", "ht-field"];
+      out += '<li class="hist-ev">';
+      out += '<div class="hist-ev-head"><span class="hist-ts">' + esc(formatKztFromMin(uMin)) + '</span><span class="hist-badge ' + esc(tMeta[1]) + '">' + esc(tMeta[0]) + '</span></div>';
+      out += '<div class="hist-diffs">';
+      if (changes.length > 0) {
+        for (var j = 0; j < changes.length; j++) {
+          var ch = changes[j];
+          var f = ch[0], bef = ch[1], aft = ch[2];
+          out += '<div class="hist-diff-row">';
+          if (f) out += '<span class="hist-field">' + esc(f) + ':</span>';
+          if (bef && aft) {
+            out += '<span class="hist-before">' + esc(bef) + '</span><span class="hist-arr">→</span><span class="hist-after">' + esc(aft) + '</span>';
+          } else if (aft) {
+            out += '<span class="hist-after">' + esc(aft) + '</span>';
+          } else if (bef) {
+            out += '<span class="hist-note">' + esc(bef) + '</span>';
+          }
+          out += '</div>';
+        }
+      } else if (notes.length > 0) {
+        for (var j = 0; j < notes.length; j++) {
+          out += '<div class="hist-diff-row hist-note">• ' + esc(notes[j]) + '</div>';
+        }
+      } else {
+        out += '<div class="hist-diff-row hist-note">Зафиксировано обновление карточки</div>';
+      }
+      out += '</div></li>';
+    }
+    out += '</ul>';
+    return out;
   }
 
   function thumbUrl(u, sz) {
@@ -1907,7 +2216,22 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
         html += '<a href="' + esc(m.el[i][1]) + '" target="_blank" rel="noopener" class="drawer-link">' + esc(m.el[i][0]) + '</a>';
       }
     }
-    html += '</div></div>';
+    html += '</div>';
+
+    var histArr = H[sku] || [];
+    var histCnt = histArr.length;
+    html += '<div class="drawer-hist-bar">';
+    html += '<button type="button" class="hist-toggle-btn" data-toggle-hist="' + sku + '" aria-expanded="false">';
+    html += '<span>История обновлений</span>';
+    html += '<span class="hist-cnt' + (histCnt > 0 ? ' has-upd' : '') + '">' + histCnt + '</span>';
+    html += '<span class="hist-arrow">▾</span>';
+    html += '</button>';
+    if (histCnt > 0) {
+      html += '<span class="hist-ts">Посл.: ' + esc(formatKztFromMin(histArr[0][0])) + '</span>';
+    }
+    html += '</div>';
+    html += '<div class="drawer-hist-body" data-hist-body="' + sku + '" hidden></div>';
+    html += '</div>';
     return html;
   }
 
@@ -2123,6 +2447,12 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
 
     var sorted = matched.slice();
     sorted.sort(function(a, b) {
+      if (sortMode === "recent_upd") {
+        var la = (a[8] && a[8].lu) || 0;
+        var lb = (b[8] && b[8].lu) || 0;
+        if (lb !== la) return lb - la;
+        return b[0] - a[0];
+      }
       if (sortMode === "sku_desc") return b[0] - a[0];
       if (sortMode === "sku_asc") return a[0] - b[0];
       if (sortMode === "box_asc") {
@@ -2219,6 +2549,32 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
   });
 
   catalogGrid.addEventListener("click", function(e) {
+    var histBtn = e.target.closest("[data-toggle-hist]");
+    if (histBtn) {
+      e.stopPropagation();
+      var hSku = Number(histBtn.getAttribute("data-toggle-hist"));
+      var drawer = histBtn.closest(".detail-drawer");
+      var bodyEl = drawer ? drawer.querySelector('[data-hist-body="' + hSku + '"]') : null;
+      if (!bodyEl) return;
+      var willOpen = bodyEl.hasAttribute("hidden");
+      if (willOpen) {
+        if (!bodyEl.getAttribute("data-rendered")) {
+          var hItem = BY_SKU.get(hSku);
+          if (hItem) bodyEl.innerHTML = renderCardHistoryHtml(hItem);
+          bodyEl.setAttribute("data-rendered", "1");
+        }
+        bodyEl.removeAttribute("hidden");
+        histBtn.setAttribute("aria-expanded", "true");
+        var arrEl = histBtn.querySelector(".hist-arrow");
+        if (arrEl) arrEl.textContent = "▲";
+      } else {
+        bodyEl.setAttribute("hidden", "");
+        histBtn.setAttribute("aria-expanded", "false");
+        var arrEl = histBtn.querySelector(".hist-arrow");
+        if (arrEl) arrEl.textContent = "▾";
+      }
+      return;
+    }
     var copyEl = e.target.closest("[data-copy]");
     if (copyEl) {
       e.stopPropagation();
@@ -2359,7 +2715,8 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
     glow: glowCount,
     flocked: flockedCount,
     eta: etaCount,
-    unnamed: unnamedCount
+    unnamed: unnamedCount,
+    withHistory: withHistoryCount
   };
 
   const captionLines = [
@@ -2368,9 +2725,9 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
     `Активных 404 в файле: <b>${active404}</b> (диапазон ${escHtml(rangeStr)} · вышли на сайт: ${wentLiveCount})`,
     `• С именем: <b>${namedCount}</b> (по 10 базам EAN: ${eanDecodedCount}) · С фото: <b>${photoCount}</b>`,
     `• Лимитки (LE): <b>${limitedCount}</b> (${limitedNamedCount} с именем) · С датой ETA: <b>${etaCount}</b>`,
-    `• Chase: <b>${chaseCount}</b> · Glow: <b>${glowCount}</b> · Flocked: <b>${flockedCount}</b>`,
+    `• Chase: <b>${chaseCount}</b> · Glow: <b>${glowCount}</b> · Flocked: <b>${flockedCount}</b> · С историей: <b>${withHistoryCount}</b>`,
     "",
-    "<i>Открой прикреплённый HTML-файл на телефоне или ПК: светлая/тёмная тема, чёткие карточки серий по алфавиту A–Z, фильтры, фото и поиск.</i>"
+    "<i>Открой прикреплённый HTML-файл на телефоне или ПК: светлая/тёмная тема, карточки серий по алфавиту A–Z, фильтры, фото и скрытая кнопка «История обновлений» внутри каждой карточки.</i>"
   ];
 
   return {
@@ -2394,6 +2751,7 @@ const __filename = fileURLToPath(import.meta.url);
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename)) {
   const dataDir = process.env.DATA_DIR || path.join(path.dirname(__filename), "data");
   const stateGzPath = path.join(dataDir, "state.json.gz");
+  const historyJsonPath = path.join(dataDir, "history.json");
   const outGzPath = path.join(dataDir, "full-db.html.gz");
   const outMetaPath = path.join(dataDir, "full-db-meta.json");
 
@@ -2403,7 +2761,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
   }
 
   const stateData = JSON.parse(zlib.gunzipSync(fs.readFileSync(stateGzPath)).toString("utf8"));
-  const pkg = buildFullDbHtmlPackage(stateData, { initialTab: "all" });
+  let historyEvents = [];
+  if (fs.existsSync(historyJsonPath)) {
+    try {
+      const hParsed = JSON.parse(fs.readFileSync(historyJsonPath, "utf8"));
+      if (Array.isArray(hParsed?.events)) historyEvents = hParsed.events;
+    } catch (e) {
+      console.warn("[FULL-DB] Could not parse history.json:", e.message);
+    }
+  }
+  const pkg = buildFullDbHtmlPackage(stateData, { initialTab: "all", historyEvents });
   if (!pkg.hasItems) {
     console.log("[FULL-DB] No active 404 items; skipping snapshot.");
     process.exit(0);
