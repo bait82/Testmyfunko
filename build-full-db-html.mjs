@@ -253,7 +253,7 @@ body {
   overflow-x: clip;
   transition: background 0.18s ease, color 0.18s ease;
 }
-.page { max-width: 1220px; margin: 0 auto; }
+.page { max-width: 1040px; margin: 0 auto; }
 h1 {
   font-family: 'Playfair Display', Georgia, serif;
   font-weight: 700;
@@ -412,7 +412,7 @@ a { color: var(--accent-text); }
   border-bottom: 1px solid var(--card-border);
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
 }
-.controls-inner { max-width: 1220px; margin: 0 auto; }
+.controls-inner { max-width: 1040px; margin: 0 auto; }
 .search-row { display: flex; gap: 8px; align-items: center; }
 .search-wrap { position: relative; flex: 1 1 auto; min-width: 0; }
 .search-input {
@@ -1308,19 +1308,19 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
   white-space: nowrap;
 }
 .series-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  align-items: start;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 .series-grid.flat-mode {
-  grid-template-columns: 1fr;
+  display: flex;
+  flex-direction: column;
   gap: 10px;
 }
 .series-group {
   background: var(--paper);
   border: 1px solid var(--card-border);
-  border-radius: 12px;
+  border-radius: 13px;
   box-shadow: var(--card-shadow);
   overflow: hidden;
   min-width: 0;
@@ -1329,17 +1329,34 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 11px 14px;
+  gap: 12px;
+  padding: 12px 16px;
   background: var(--surface);
   border-bottom: 1px solid var(--hair-soft);
 }
-.series-head h3 { overflow-wrap: break-word; min-width: 0; font-size: 15px; }
+.series-head h3 { overflow-wrap: break-word; min-width: 0; font-size: 16px; letter-spacing: -0.01em; }
+.series-head-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.series-sub-cnt {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--glow-bg);
+  color: var(--glow-text);
+  border: 1px solid var(--glow-border);
+  white-space: nowrap;
+}
 .series-cnt {
   font-family: 'JetBrains Mono', monospace;
   font-size: 12px;
   font-weight: 700;
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
   background: var(--accent-bg);
   color: var(--accent-text);
@@ -1361,25 +1378,25 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
 .leak-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px 10px;
+  gap: 8px 14px;
   align-items: center;
-  padding: 10px 14px;
-  font-size: 14px;
-  line-height: 1.4;
+  padding: 11px 16px;
+  font-size: 14.5px;
+  line-height: 1.42;
   cursor: pointer;
   transition: background 0.12s ease;
 }
 .leak-row.has-thumb {
-  grid-template-columns: 44px minmax(0, 1fr) auto;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
 }
 .leak-row:hover { background: var(--surface); }
 .row-thumb {
-  width: 44px;
-  height: 44px;
+  width: 48px;
+  height: 48px;
   object-fit: contain;
   background: var(--img-stage);
   border: 1px solid var(--hair-soft);
-  border-radius: 6px;
+  border-radius: 7px;
   padding: 2px;
 }
 .item-main { color: var(--ink); overflow-wrap: break-word; min-width: 0; }
@@ -2189,7 +2206,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
     html += '<div class="dg-item"><span>SKU (нажми скопировать)</span><strong class="dg-copy" data-copy="' + sku + '">' + sku + ' · FU' + sku + '</strong></div>';
     if (ean13) html += '<div class="dg-item"><span>EAN-13 (копировать)</span><strong class="dg-copy" data-copy="' + esc(ean13) + '">' + esc(ean13) + '</strong></div>';
     if (box) html += '<div class="dg-item"><span>Коробка</span><strong>#' + esc(box) + '</strong></div>';
-    if (price) html += '<div class="dg-item"><span>Цена Funko</span><strong>' + esc(price) + '</strong></div>';
+    if (price && price !== "—") html += '<div class="dg-item"><span>Цена Funko</span><strong>' + esc(price) + '</strong></div>';
     html += '<div class="dg-item"><span>Серия</span><strong class="txt">' + esc(ser) + (m.lc ? ' (' + esc(m.lc) + ')' : '') + '</strong></div>';
     if (name && eanName && name.toLowerCase() !== eanName.toLowerCase()) {
       html += '<div class="dg-item"><span>Имя из EAN</span><strong class="txt">' + esc(eanName) + '</strong></div>';
@@ -2251,7 +2268,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
     if (fl & 32) tags.push('<span class="tag tag-spec">Flocked</span>');
     if (m && m.ex) tags.push('<span class="tag tag-spec">' + esc(m.ex) + '</span>');
     if (m && m.et) tags.push('<span class="tag tag-mute">ETA ' + esc(m.et) + '</span>');
-    if (price) tags.push('<span class="tag tag-mute">' + esc(price) + '</span>');
+    if (price && price !== "—") tags.push('<span class="tag tag-mute">' + esc(price) + '</span>');
     if (!name && eanName && m && m.sr && m.sr.length) {
       tags.push('<span class="tag tag-cobalt">' + esc(R[m.sr[0]]) + (m.sr.length > 1 ? ' +' + (m.sr.length - 1) : '') + '</span>');
     }
@@ -2406,9 +2423,13 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
         for (var j = 0; j < take; j++) rowsHtml.push(renderRowHtml(g.items[j], false, false));
         shownCount += take;
         var extraInGrp = g.items.length - take;
+        var serMetaHtml = '<span class="series-head-meta">';
+        if (g.photos > 0) serMetaHtml += '<span class="series-sub-cnt">фото: ' + g.photos + '</span>';
+        if (g.named > 0 && g.named < g.items.length) serMetaHtml += '<span class="series-sub-cnt">имён: ' + g.named + '</span>';
+        serMetaHtml += '<span class="series-cnt">' + g.items.length + ' шт.</span></span>';
         out.push(
           '<div class="series-group">' +
-            '<div class="series-head"><h3>' + esc(g.name) + '</h3><span class="series-cnt">' + g.items.length + '</span></div>' +
+            '<div class="series-head"><h3>' + esc(g.name) + '</h3>' + serMetaHtml + '</div>' +
             '<ul class="leak-list">' + rowsHtml.join("") + '</ul>' +
             (extraInGrp > 0 ? '<div class="more-in-ser"><span>Ещё ' + extraInGrp + ' в этой серии</span><button type="button" class="more-ser-btn" data-open-series="' + g.si + '">Открыть всю серию</button></div>' : '') +
           '</div>'

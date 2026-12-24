@@ -41,7 +41,7 @@ const BASE_STAGGER_SEC = Math.max(0.1, Number(process.env.BASE_STAGGER_SEC || 1.
 const MAX_RUNTIME_MIN = Math.max(5, Number(process.env.MAX_RUNTIME_MIN || 150));
 const MAX_INDIVIDUAL_ALERTS = Math.max(5, Number(process.env.MAX_INDIVIDUAL_ALERTS || 120));
 const MAX_HIGH_PRIORITY_ALERTS = Math.max(MAX_INDIVIDUAL_ALERTS, Number(process.env.MAX_HIGH_PRIORITY_ALERTS || 260));
-const MAX_PLAIN_PER_SERIES = Math.max(2, Number(process.env.MAX_PLAIN_PER_SERIES || 6));
+const MAX_PLAIN_PER_SERIES = Math.max(2, Number(process.env.MAX_PLAIN_PER_SERIES || 30));
 
 const SKIP_EAN = String(process.env.SKIP_EAN || "").toLowerCase() === "true";
 const TEST_TELEGRAM_ONLY = String(process.env.TEST_TELEGRAM_ONLY || "").toLowerCase() === "true";
