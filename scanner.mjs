@@ -241,6 +241,22 @@ export function isRegularStoreOrExclusiveFlag(s) {
   );
 }
 
+const EAN_LIMITED_TIER_RE =
+  /\b(?:ultra|supreme|elite|legendary|grail|royalty)\s+le\b|\blimited\s+edition\b|\b(?:whsl|dtc)\s+le\b/i;
+
+export function extractEanLimitedTier(text) {
+  const s = normCleanText(text || "");
+  if (!s) return "";
+  if (/\b(?:grail)\s+le\b/i.test(s)) return "Grail LE";
+  if (/\b(?:legendary)\s+le\b/i.test(s)) return "Legendary LE";
+  if (/\b(?:royalty)\s+le\b/i.test(s)) return "Royalty LE";
+  if (/\b(?:ultra)\s+le\b/i.test(s)) return "Ultra LE";
+  if (/\b(?:elite)\s+le\b/i.test(s)) return "Elite LE";
+  if (/\b(?:supreme)\s+le\b/i.test(s)) return "Supreme LE";
+  if (/\b(?:whsl|dtc)\s+le\b|\blimited\s+edition\b/i.test(s)) return "Limited Edition";
+  return "";
+}
+
 function sanitizeLegacyRecordLimited(item) {
   if (!item || typeof item !== "object") return item;
   if (item.name) {
@@ -257,9 +273,15 @@ function sanitizeLegacyRecordLimited(item) {
     }
     item.loyaltyExclusiveFlag = "";
   }
+  const eanLimTier = extractEanLimitedTier(item.eanName || "");
+  if (eanLimTier) {
+    item.isLimited = true;
+    if (!item.loyaltyExclusiveFlag) item.loyaltyExclusiveFlag = eanLimTier;
+  }
   const hasTruePcs = typeof item.loyaltyExclusivePieceCount === "number" && item.loyaltyExclusivePieceCount > 0;
   const hasTrueTier =
     Boolean(normCleanText(item.loyaltyExclusiveFlag)) ||
+    Boolean(eanLimTier) ||
     (/supreme|legendary|grail|ultra|royalty|limited/i.test(item.flag || "") && !isRegularStoreOrExclusiveFlag(item.flag));
   const hasLimSeries = /limited edition/i.test(item.series || "");
   if (
@@ -728,7 +750,7 @@ function isGenericPlaceholderTitle(s) {
   return /\bFunko\s+POP!?\s+\d+\b|\bImg\s+Pop\s+\d+\b|\bPOP!?\s+\d+\b|\bCHAR\s*\d+\b|\bTBD\b/i.test(v);
 }
 
-function synthesizeBestEanTitle(entry) {
+export function synthesizeBestEanTitle(entry) {
   const pf = normCleanText(entry.pfName || "");
   const heo = normCleanText(entry.heoTitle || "");
   const ds = normCleanText(entry.dsTitle || "");
@@ -742,17 +764,37 @@ function synthesizeBestEanTitle(entry) {
   if (ew) ew = ew.replace(/\s+Funko\s+Pop!?\s+Figur$/i, "").trim();
 
   const candidates = [pf, heo, ds, dk, mc, pb, kd, ibs, inn, ew].filter(Boolean);
-  let best = candidates.find((c) => !isGenericPlaceholderTitle(c)) || candidates[0] || "";
-  if (best && ew && /glow in the dark/i.test(ew) && !/glow/i.test(best)) {
-    best += " (Glow-in-the-Dark)";
+  const realCandidates = candidates.filter((c) => !isGenericPlaceholderTitle(c));
+
+  // Priority 1: If ANY source explicitly has a Limited Edition tier (Ultra LE / Supreme LE / Elite LE / Limited Edition),
+  // prefer that title over a generic non-LE title (e.g. Palletfly missing "Ultra LE" on Eradicator 93442)!
+  const leTitle = realCandidates.find((c) => EAN_LIMITED_TIER_RE.test(c));
+  let best = leTitle || realCandidates[0] || candidates[0] || "";
+
+  if (best) {
+    const allJoined = candidates.join(" ");
+    if (!/\bchase\b|w\/\s*ch\b|styles\s+may\s+vary/i.test(best) && /\bchase\b|w\/\s*ch\b/i.test(allJoined)) {
+      best += " (w/ Chase)";
+    }
+    if (!/\bglow\b|\bgitd\b|\(gw\)/i.test(best) && /glow[- ]in[- ]the[- ]dark|\(glow\)|\(gw\)|im dunkeln leuchtet|leuchtet im dunkeln/i.test(allJoined)) {
+      best += " (Glow-in-the-Dark)";
+    }
+    if (!/\bflocked\b|\(fl\)/i.test(best) && /\bflocked\b|\(fl\)|\bbeflockt\b/i.test(allJoined)) {
+      best += " (Flocked)";
+    }
+    if (!/\bdiamond\b|\bdglt\b|\bglitter\b/i.test(best) && /\bdiamond\s+glitter\b|\(dglt\)/i.test(allJoined)) {
+      best += " (Diamond Glitter)";
+    }
   }
   return best;
 }
 
-function applyEanEntryToRecord(rec, entry) {
+export function applyEanEntryToRecord(rec, entry) {
   if (!rec || !entry || rec.kind === "already_live") return { changed: false, notes: [], changes: [], newImages: [] };
   const prevHadAnyName = Boolean(normCleanText(rec.name) || normCleanText(rec.eanName));
   const prevEanName = normCleanText(rec.eanName);
+  const prevIsLimited = Boolean(rec.isLimited);
+  const prevLimTier = normCleanText(rec.loyaltyExclusiveFlag);
   const prevEanImg = rec.eanImageUrl || "";
   const prevEanEta = rec.eanExactEta || "";
 
@@ -762,8 +804,9 @@ function applyEanEntryToRecord(rec, entry) {
       (t) => t && !isGenericPlaceholderTitle(t)
     )
   );
+  const rawHasLeUpgrade = Boolean(EAN_LIMITED_TIER_RE.test(rawBestName) && !EAN_LIMITED_TIER_RE.test(prevEanName));
   const bestName =
-    prevEanName && !isGenericPlaceholderTitle(prevEanName) && !hasHigherPriorityEnglishTitle
+    prevEanName && !isGenericPlaceholderTitle(prevEanName) && !hasHigherPriorityEnglishTitle && !rawHasLeUpgrade
       ? prevEanName
       : rawBestName;
   const hasExtra = Boolean(
@@ -845,6 +888,13 @@ function applyEanEntryToRecord(rec, entry) {
   rec.eanHasChaseHint = /styles may vary|\bchase\b|w\/ch\b/i.test(allFlagText);
   rec.eanHasGitdHint = /glow[- ]in[- ]the[- ]dark|\(glow\)|\(gw\)|im dunkeln leuchtet|leuchtet im dunkeln|\bgitd\b/i.test(allFlagText);
   rec.eanHasFlockedHint = /\bflocked\b|\(fl\)|\bbeflockt\b/i.test(allFlagText);
+  const eanLimTier = extractEanLimitedTier(allFlagText);
+  if (eanLimTier) {
+    rec.isLimited = true;
+    if (!rec.loyaltyExclusiveFlag || isRegularStoreOrExclusiveFlag(rec.loyaltyExclusiveFlag)) {
+      rec.loyaltyExclusiveFlag = eanLimTier;
+    }
+  }
   rec.eanLinks = {
     palletfly: entry.pfUrl || rec.eanLinks?.palletfly || "",
     heo: entry.heoUrl || rec.eanLinks?.heo || "",
@@ -872,6 +922,11 @@ function applyEanEntryToRecord(rec, entry) {
     const summary = `Уточнено имя по EAN: «${bestName}»`;
     notes.push(summary);
     changes.push({ field: "Имя (EAN)", before: prevEanName, after: bestName, summary });
+  }
+  if (!rec.seededFromHtml && eanLimTier && (!prevIsLimited || (!prevLimTier && eanLimTier !== prevLimTier))) {
+    const summary = `Подтверждён статус лимитки по EAN: ${eanLimTier}`;
+    notes.push(summary);
+    changes.push({ field: "Лимитка", before: prevLimTier || "обычный выпуск", after: eanLimTier, summary });
   }
   if (!rec.seededFromHtml && !rec.hasPhotos && !prevEanImg && rec.eanImageUrl) {
     const summary = "Найдено превью-фото во внешней B2B-базе";
