@@ -233,6 +233,9 @@ jobs:
           git add data/state.json.gz data/latest-summary.json
           [ -f data/history.json ] && git add data/history.json || true
           [ -f data/full-db.html.gz ] && git add data/full-db.html.gz || true
+          [ -f data/db-named.html.gz ] && git add data/db-named.html.gz || true
+          [ -f data/db-photos.html.gz ] && git add data/db-photos.html.gz || true
+          [ -f data/db-le.html.gz ] && git add data/db-le.html.gz || true
           [ -f data/full-db-meta.json ] && git add data/full-db-meta.json || true
           if git diff --cached --quiet; then
             echo "Database unchanged."

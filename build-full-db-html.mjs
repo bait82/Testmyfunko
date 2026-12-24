@@ -876,7 +876,9 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
   const rawItems = Array.isArray(stateData?.items) ? stateData.items : [];
   const externalHistoryEvents = Array.isArray(options.historyEvents) ? options.historyEvents : [];
   const validInitialTabs = new Set(["all", "named", "photos", "limited", "chase", "glow", "flocked", "eta", "unnamed", "live"]);
-  const initialTab = validInitialTabs.has(options.initialTab) ? options.initialTab : "all";
+  const validSlices = new Set(["all", "named", "photos", "limited"]);
+  const onlyFilter = validSlices.has(options.onlyFilter) ? options.onlyFilter : "all";
+  const initialTab = onlyFilter !== "all" ? "all" : validInitialTabs.has(options.initialTab) ? options.initialTab : "all";
 
   // Pre-index external history.json events by SKU for full timeline merge
   const extHistBySku = new Map();
@@ -953,6 +955,22 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
 
     const sku = Number(r.sku);
     const isWentLive = kindIdx === 3;
+
+    const name = String(r.name || "").trim();
+    const eanName = String(r.eanName || "").trim();
+    const hasName = Boolean(name || eanName);
+    const imgs = Array.isArray(r.images) ? r.images.filter(Boolean) : [];
+    const hasPhotos = Boolean(r.hasPhotos || imgs.length > 0);
+    const isLimitedPre = isTrueLimitedRecord(r);
+
+    // Slice filter for dedicated lightweight exports (/db_named, /db_photos, /db_le)
+    if (onlyFilter !== "all") {
+      if (isWentLive) continue;
+      if (onlyFilter === "named" && !hasName) continue;
+      if (onlyFilter === "photos" && !hasPhotos) continue;
+      if (onlyFilter === "limited" && !isLimitedPre) continue;
+    }
+
     if (isWentLive) {
       wentLiveCount++;
     } else {
@@ -961,11 +979,6 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
       if (sku > maxSku) maxSku = sku;
     }
 
-    const name = String(r.name || "").trim();
-    const eanName = String(r.eanName || "").trim();
-    const hasName = Boolean(name || eanName);
-    const imgs = Array.isArray(r.images) ? r.images.filter(Boolean) : [];
-    const hasPhotos = Boolean(r.hasPhotos || imgs.length > 0);
     const box = String(r.boxNumber || r.eanBoxNumber || "").trim();
     const seriesStr = String(r.series || "").trim() || "Без серии";
     const seriesIdx = getSeriesIdx(seriesStr);
@@ -977,7 +990,7 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
       String(r.exclusivity || r.retailerName || "").trim() ||
       (/exclusive/i.test(rawLoy) && !/limited/i.test(rawLoy) ? rawLoy : "");
 
-    const isLimited = isTrueLimitedRecord(r);
+    const isLimited = isLimitedPre;
     const textCheck = `${name} ${eanName} ${r.specialFeature || ""} ${cleanExcl}`;
     const isChase = Boolean(r.isChase || r.eanHasChaseHint || (hasName && /\bchase\b|w\/\s*ch\b|w\/\s*chase|with\s+chase/i.test(textCheck)));
     const isGlow = Boolean(r.eanHasGitdHint || (hasName && /\bglow\b|\bgitd\b/i.test(textCheck)));
@@ -1211,6 +1224,49 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
   const updatedAtStr = formatKztDate(stateData?.updatedAt || new Date().toISOString(), true);
   const rangeStr = minSku < Infinity ? `${minSku}–${maxSku}` : "91000–105000";
 
+  const sliceMeta = {
+    all: {
+      title: `Полная база Funko 404 — ${active404} позиций`,
+      kicker: "FUNKO 404 MONITOR · ПОЛНАЯ БАЗА (10 БАЗ EAN)",
+      h1: "Полная база Funko 404",
+      deck: `Все скрытые 404-карточки в диапазоне SKU ${rangeStr} с расшифровкой по 10 базам EAN, номерами коробок, лимитками и официальными фото. Нажми на любую позицию, чтобы открыть фото, EAN, ссылки и историю обновлений.`,
+      numCap: "активных 404 позиций",
+      allPill: "Все 404",
+      filePrefix: "Funko_Full_DB",
+      tgTitle: "ПОЛНАЯ БАЗА FUNKO 404"
+    },
+    named: {
+      title: `База Funko 404: С именем — ${active404} позиций`,
+      kicker: "FUNKO 404 MONITOR · ВЫБОРКА «С ИМЕНЕМ»",
+      h1: "База Funko 404 — С именем",
+      deck: `Только скрытые 404-карточки с раскрытым названием (Funko + 10 баз EAN) в диапазоне SKU ${rangeStr}. Без пустых безымянных карточек — быстрый лёгкий файл.`,
+      numCap: "404 позиций с именем",
+      allPill: "Все с именем",
+      filePrefix: "Funko_DB_Named",
+      tgTitle: "БАЗА FUNKO 404 — ТОЛЬКО С ИМЕНЕМ"
+    },
+    photos: {
+      title: `База Funko 404: С официальными фото — ${active404} позиций`,
+      kicker: "FUNKO 404 MONITOR · ВЫБОРКА «С ФОТО»",
+      h1: "База Funko 404 — С фото",
+      deck: `Только скрытые 404-карточки, у которых уже загружены официальные изображения на сервере Funko (диапазон SKU ${rangeStr}).`,
+      numCap: "404 позиций с фото",
+      allPill: "Все с фото",
+      filePrefix: "Funko_DB_Photos",
+      tgTitle: "БАЗА FUNKO 404 — ТОЛЬКО С ОФИЦИАЛЬНЫМИ ФОТО"
+    },
+    limited: {
+      title: `База Funko 404: Limited Edition — ${active404} позиций`,
+      kicker: "FUNKO 404 MONITOR · ВЫБОРКА «LIMITED EDITION»",
+      h1: "Limited Edition (404)",
+      deck: `Только лимитированные 404-выпуски (Supreme / Elite / Ultra LE и тиражные лимитки, без обычных Retail Exclusives) в диапазоне SKU ${rangeStr}.`,
+      numCap: "лимиток в базе 404",
+      allPill: "Все лимитки",
+      filePrefix: "Funko_DB_LE",
+      tgTitle: "БАЗА FUNKO 404 — ТОЛЬКО LIMITED EDITION"
+    }
+  }[onlyFilter];
+
   const payload = {
     S: seriesDict,
     R: sourceDict,
@@ -1225,7 +1281,7 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Полная база Funko 404 — ${active404} позиций</title>
+<title>${escHtml(sliceMeta.title)}</title>
 ${THEME_INIT_SCRIPT}
 ${GOOGLE_FONTS_LINK}
 <style>
@@ -1733,23 +1789,23 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
 <div class="page">
   <header class="hero-card">
     <div class="hero-top-bar">
-      <span class="hero-kicker">FUNKO 404 MONITOR · ПОЛНАЯ БАЗА (10 БАЗ EAN)</span>
+      <span class="hero-kicker">${escHtml(sliceMeta.kicker)}</span>
       <button type="button" class="theme-btn" data-theme-toggle>Тема: Светлая</button>
     </div>
     <div class="hero">
       <div>
-        <h1>Полная база Funko 404</h1>
-        <p class="hero-deck">Все скрытые 404-карточки в диапазоне SKU ${escHtml(rangeStr)} с расшифровкой по 10 базам EAN, номерами коробок, лимитками и официальными фото. Нажми на любую позицию, чтобы открыть фото, EAN и ссылки.</p>
+        <h1>${escHtml(sliceMeta.h1)}</h1>
+        <p class="hero-deck">${escHtml(sliceMeta.deck)}</p>
         <div class="hero-meta">
           <span>Актуальность: ${escHtml(updatedAtStr)}</span>
           <span>Расшифровано по EAN: ${eanDecodedCount}</span>
           <span>С датой ETA: ${etaCount}</span>
-          <span>Вышли на сайт: ${wentLiveCount}</span>
+          ${onlyFilter === "all" ? `<span>Вышли на сайт: ${wentLiveCount}</span>` : ""}
         </div>
       </div>
       <div class="hero-num-wrap">
         <span class="hero-num">${active404}</span>
-        <span class="hero-num-cap">активных 404 позиций</span>
+        <span class="hero-num-cap">${escHtml(sliceMeta.numCap)}</span>
       </div>
     </div>
 
@@ -1784,16 +1840,16 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
         <button type="button" class="sticky-theme-btn" data-theme-toggle title="Переключить тему">Тёмная</button>
       </div>
       <div class="pill-strip" id="filterTabs">
-        <button type="button" class="pill${initialTab === "all" ? " active" : ""}" data-tab="all">Все 404 <span class="pill-cnt">${active404}</span></button>
-        <button type="button" class="pill${initialTab === "named" ? " active" : ""}" data-tab="named">С именем <span class="pill-cnt">${namedCount}</span></button>
-        <button type="button" class="pill${initialTab === "photos" ? " active" : ""}" data-tab="photos">С фото <span class="pill-cnt">${photoCount}</span></button>
-        <button type="button" class="pill${initialTab === "limited" ? " active" : ""}" data-tab="limited">Limited Edition <span class="pill-cnt">${limitedCount}</span></button>
-        <button type="button" class="pill${initialTab === "chase" ? " active" : ""}" data-tab="chase">Chase <span class="pill-cnt">${chaseCount}</span></button>
-        <button type="button" class="pill${initialTab === "glow" ? " active" : ""}" data-tab="glow">Glow <span class="pill-cnt">${glowCount}</span></button>
-        <button type="button" class="pill${initialTab === "flocked" ? " active" : ""}" data-tab="flocked">Flocked <span class="pill-cnt">${flockedCount}</span></button>
-        <button type="button" class="pill${initialTab === "eta" ? " active" : ""}" data-tab="eta">С датой ETA <span class="pill-cnt">${etaCount}</span></button>
-        <button type="button" class="pill${initialTab === "unnamed" ? " active" : ""}" data-tab="unnamed">Без имени <span class="pill-cnt">${unnamedCount}</span></button>
-        <button type="button" class="pill${initialTab === "live" ? " active" : ""}" data-tab="live">Вышли на сайт <span class="pill-cnt">${wentLiveCount}</span></button>
+        <button type="button" class="pill${initialTab === "all" ? " active" : ""}" data-tab="all">${escHtml(sliceMeta.allPill)} <span class="pill-cnt">${active404}</span></button>
+        ${onlyFilter !== "named" && namedCount > 0 ? `<button type="button" class="pill${initialTab === "named" ? " active" : ""}" data-tab="named">С именем <span class="pill-cnt">${namedCount}</span></button>` : ""}
+        ${onlyFilter !== "photos" && photoCount > 0 ? `<button type="button" class="pill${initialTab === "photos" ? " active" : ""}" data-tab="photos">С фото <span class="pill-cnt">${photoCount}</span></button>` : ""}
+        ${onlyFilter !== "limited" && limitedCount > 0 ? `<button type="button" class="pill${initialTab === "limited" ? " active" : ""}" data-tab="limited">Limited Edition <span class="pill-cnt">${limitedCount}</span></button>` : ""}
+        ${chaseCount > 0 ? `<button type="button" class="pill${initialTab === "chase" ? " active" : ""}" data-tab="chase">Chase <span class="pill-cnt">${chaseCount}</span></button>` : ""}
+        ${glowCount > 0 ? `<button type="button" class="pill${initialTab === "glow" ? " active" : ""}" data-tab="glow">Glow <span class="pill-cnt">${glowCount}</span></button>` : ""}
+        ${flockedCount > 0 ? `<button type="button" class="pill${initialTab === "flocked" ? " active" : ""}" data-tab="flocked">Flocked <span class="pill-cnt">${flockedCount}</span></button>` : ""}
+        ${etaCount > 0 ? `<button type="button" class="pill${initialTab === "eta" ? " active" : ""}" data-tab="eta">С датой ETA <span class="pill-cnt">${etaCount}</span></button>` : ""}
+        ${unnamedCount > 0 ? `<button type="button" class="pill${initialTab === "unnamed" ? " active" : ""}" data-tab="unnamed">Без имени <span class="pill-cnt">${unnamedCount}</span></button>` : ""}
+        ${wentLiveCount > 0 ? `<button type="button" class="pill${initialTab === "live" ? " active" : ""}" data-tab="live">Вышли на сайт <span class="pill-cnt">${wentLiveCount}</span></button>` : ""}
       </div>
       <div class="extra-filters" id="extraFilters">
         <select id="seriesSelect" class="flt-select" aria-label="Фильтр по серии"></select>
@@ -2722,7 +2778,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
 </body>
 </html>`;
 
-  const filename = `Funko_Full_DB_${formatKztFilenameStamp()}.html`;
+  const filename = `${sliceMeta.filePrefix}_${formatKztFilenameStamp()}.html`;
   const counts = {
     active404,
     wentLive: wentLiveCount,
@@ -2741,9 +2797,9 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
   };
 
   const captionLines = [
-    "<b>ПОЛНАЯ БАЗА FUNKO 404</b>",
+    `<b>${escHtml(sliceMeta.tgTitle)}</b>`,
     `Актуальность: <b>${escHtml(updatedAtStr)}</b>`,
-    `Активных 404 в файле: <b>${active404}</b> (диапазон ${escHtml(rangeStr)} · вышли на сайт: ${wentLiveCount})`,
+    `Позиций в файле: <b>${active404}</b> (диапазон ${escHtml(rangeStr)}${onlyFilter === "all" ? ` · вышли на сайт: ${wentLiveCount}` : ""})`,
     `• С именем: <b>${namedCount}</b> (по 10 базам EAN: ${eanDecodedCount}) · С фото: <b>${photoCount}</b>`,
     `• Лимитки (LE): <b>${limitedCount}</b> (${limitedNamedCount} с именем) · С датой ETA: <b>${etaCount}</b>`,
     `• Chase: <b>${chaseCount}</b> · Glow: <b>${glowCount}</b> · Flocked: <b>${flockedCount}</b> · С историей: <b>${withHistoryCount}</b>`,
@@ -2791,7 +2847,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
       console.warn("[FULL-DB] Could not parse history.json:", e.message);
     }
   }
-  const pkg = buildFullDbHtmlPackage(stateData, { initialTab: "all", historyEvents });
+  const pkg = buildFullDbHtmlPackage(stateData, { initialTab: "all", onlyFilter: "all", historyEvents });
   if (!pkg.hasItems) {
     console.log("[FULL-DB] No active 404 items; skipping snapshot.");
     process.exit(0);
@@ -2799,6 +2855,41 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
 
   const gzBuf = zlib.gzipSync(Buffer.from(pkg.html, "utf8"), { level: 9 });
   fs.writeFileSync(outGzPath, gzBuf);
+
+  // Build dedicated lightweight filtered HTML snapshots for /db_named, /db_photos, /db_le
+  const variantsMeta = {
+    all: {
+      file: "full-db.html.gz",
+      filename: pkg.filename,
+      htmlBytes: Buffer.byteLength(pkg.html, "utf8"),
+      gzBytes: gzBuf.length,
+      counts: pkg.counts,
+      captionHtml: pkg.captionHtml
+    }
+  };
+  const sliceSpecs = [
+    { key: "named", file: "db-named.html.gz" },
+    { key: "photos", file: "db-photos.html.gz" },
+    { key: "limited", file: "db-le.html.gz" }
+  ];
+  for (const sp of sliceSpecs) {
+    const spPkg = buildFullDbHtmlPackage(stateData, { onlyFilter: sp.key, historyEvents });
+    if (!spPkg.hasItems) continue;
+    const spGz = zlib.gzipSync(Buffer.from(spPkg.html, "utf8"), { level: 9 });
+    fs.writeFileSync(path.join(dataDir, sp.file), spGz);
+    variantsMeta[sp.key] = {
+      file: sp.file,
+      filename: spPkg.filename,
+      htmlBytes: Buffer.byteLength(spPkg.html, "utf8"),
+      gzBytes: spGz.length,
+      counts: spPkg.counts,
+      captionHtml: spPkg.captionHtml
+    };
+    console.log(
+      `[FULL-DB] Built ${sp.file} (${(spGz.length / 1024).toFixed(1)} KB gz / ${(Buffer.byteLength(spPkg.html, "utf8") / 1024).toFixed(1)} KB html) | items=${spPkg.counts.active404}`
+    );
+  }
+
   fs.writeFileSync(
     outMetaPath,
     JSON.stringify(
@@ -2809,7 +2900,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename
         htmlBytes: Buffer.byteLength(pkg.html, "utf8"),
         gzBytes: gzBuf.length,
         counts: pkg.counts,
-        captionHtml: pkg.captionHtml
+        captionHtml: pkg.captionHtml,
+        variants: variantsMeta
       },
       null,
       2
