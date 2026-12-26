@@ -11,6 +11,7 @@
  *                 writes periodic checkpoints & final shard artifact.
  *   - "merge"   : Merges all 11 shard artifacts into state.json.gz & history.json without conflicts,
  *                 sends consolidated Box-Only changes summary + 1 Final Completion Report.
+ *   - Shards 12..14 (EU_SHARDS=3) check "hot" SKUs on Funko Europe and only ever write the separate rec.eu block.
  *   - "single"  : Standalone single-process mode (for local testing / small ranges).
  */
 
@@ -30,6 +31,8 @@ if (typeof net.setDefaultAutoSelectFamily === "function") {
 // ===================== CONFIGURATION =====================
 const FUNKO_ORIGIN = "https://funko.com";
 const SITE_PATH = process.env.FUNKO_SITE_PATH || "Sites-FunkoUS-Site/en_US";
+const EU_SITE_PATH = process.env.FUNKO_EU_SITE_PATH || "Sites-FunkoEU-Site/en_GB";
+const EU_SHARDS = Math.max(0, Math.floor(Number(process.env.EU_SHARDS ?? 0)) || 0); // set in the workflow; 0 = Europe is off
 const RUN_MODE = (process.env.RUN_MODE || "single").trim().toLowerCase(); // prepare | shard | merge | single
 const SHARD_ID = Number(process.env.SHARD_ID || 0);
 const TOTAL_RANGE_SHARDS = Math.max(1, Number(process.env.TOTAL_RANGE_SHARDS || 10));
@@ -335,6 +338,11 @@ function findFilesRecursive(dir, predicate) {
 // ===================== CLASSIFICATION & DIFF =====================
 function isDb404Kind(kind) {
   return kind === "404_leak_photo" || kind === "404_extra_data" || kind === "404_plain" || kind === "went_live";
+}
+
+/** Funko's explicit "no such SKU" answer — anything else without a product is a temporary failure. */
+export function isInvalidProductAnswer(data) {
+  return Boolean(data && data.success === false && /invalid product/i.test(String(data.message || "")));
 }
 
 export function isRegularStoreOrExclusiveFlag(s) {
@@ -794,6 +802,8 @@ function buildHistoryEntry(sku, type, rec, notes, changes = [], newImages = [], 
     eanName: rec.eanName || "",
     boxNumber: rec.boxNumber || rec.eanBoxNumber || "",
     price: rec.priceFormatted && rec.priceFormatted !== "—" ? rec.priceFormatted : rec.eanEurPrice || rec.eanWholesaleUsd || "",
+    euPrice: rec.eu?.price || "",
+    euLink: rec.eu?.online ? rec.eu.url || "" : "",
     series: rec.series || "",
     license: rec.license || "",
     exclusivity: effectiveExcl,
@@ -2485,6 +2495,7 @@ function parseSkuResponse(sku, httpStatus, data, inSitemap, prevRec, eanDict) {
     httpStatus: 200,
     online: Boolean(p.online),
     wentLiveFrom404: Boolean(p.online && wasTracked404),
+    ...(prevRec?.eu ? { eu: prevRec.eu } : {}),
     inSitemap: Boolean(inSitemap),
     name: officialName,
     boxNumber: normCleanText(p.boxNumber || ""),
@@ -2908,6 +2919,10 @@ export function formatAlertCard(event) {
   if (event.type === "new_photo_leak") headline = "НОВЫЙ СЛИВ С ОФИЦИАЛЬНЫМ ФОТО (404)";
   else if (event.type === "got_photos") headline = "ЗАГРУЖЕНЫ ОФИЦИАЛЬНЫЕ ФОТО (404)";
   else if (event.type === "went_live") headline = "ФИГУРКА ВЫШЛА НА САЙТ FUNKO.COM";
+  else if (event.type === "eu_buyable") headline = "МОЖНО КУПИТЬ В ЕВРОПЕ (FUNKO EU)";
+  else if (event.type === "eu_live") headline = "СТРАНИЦА ОТКРЫЛАСЬ В ЕВРОПЕ (FUNKO EU)";
+  else if (event.type === "eu_drop") headline = "НАЗНАЧЕН СТАРТ ПРОДАЖ В ЕВРОПЕ (FUNKO EU)";
+  else if (event.type === "eu_update") headline = "НОВЫЕ ДАННЫЕ В ЕВРОПЕ (FUNKO EU)";
   else if (event.type === "limited_update") headline = "ЛИМИТИРОВАННАЯ ФИГУРКА / ТИРАЖ (404)";
   else if (event.type === "new_series_figure") headline = `НОВАЯ СЕРИЯ НА FUNKO: ${r.series || "БЕЗ НАЗВАНИЯ"} (404)`;
   else if (event.type === "new_figure_in_series") headline = "НОВАЯ СКОРАЯ ФИГУРКА В БАЗЕ (404)";
@@ -2949,8 +2964,16 @@ export function formatAlertCard(event) {
   const box = r.boxNumber || r.eanBoxNumber;
   const price = r.priceFormatted && r.priceFormatted !== "—" ? r.priceFormatted : r.eanEurPrice || r.eanWholesaleUsd;
   lines.push(
-    `• Номер SKU: <code>${r.sku}</code>${box ? ` · Коробка: <b>#${escHtml(box)}</b>` : ""}${price ? ` · Цена: <b>${escHtml(price)}</b>` : ""}`
+    `• Номер SKU: <code>${r.sku}</code>${box ? ` · Коробка: <b>#${escHtml(box)}</b>` : ""}${price ? ` · Цена${r.eu?.price ? " US" : ""}: <b>${escHtml(price)}</b>` : ""}${r.eu?.price ? ` · Цена EU: <b>${escHtml(r.eu.price)}</b>` : ""}`
   );
+  if (r.eu && (r.eu.price || r.eu.flag || r.eu.online || r.eu.dropText)) {
+    const euBits = [
+      r.eu.buyable ? (r.eu.preorder ? "предзаказ открыт" : "в продаже") : r.eu.online ? "страница открыта, купить нельзя" : "страница закрыта",
+      r.eu.flag,
+      r.eu.dropText ? `старт ${r.eu.dropText}` : ""
+    ].filter(Boolean);
+    lines.push(`• Европа: ${escHtml(euBits.join(" · "))}`);
+  }
 
   if (r.series || r.license) {
     const showLic = r.license && r.license.toLowerCase() !== (r.series || "").toLowerCase();
@@ -3009,6 +3032,8 @@ export function formatAlertCard(event) {
   const links = [];
   links.push(`<a href="${escHtml(r.pdpLink || `${FUNKO_ORIGIN}/${r.sku}.html`)}">${r.wentLiveFrom404 ? "Страница на Funko" : "Страница 404"}</a>`);
   links.push(`<a href="${FUNKO_ORIGIN}/on/demandware.store/${SITE_PATH}/Product-Variation?pid=${r.sku}">JSON</a>`);
+  if (r.eu?.online && r.eu.url) links.push(`<a href="${escHtml(r.eu.url)}">Страница EU</a>`);
+  if (r.eu) links.push(`<a href="${FUNKO_ORIGIN}/on/demandware.store/${EU_SITE_PATH}/Product-Variation?pid=${r.sku}">JSON EU</a>`);
   if (r.images && r.images.length > 0) {
     r.images.slice(0, 4).forEach((u, idx) => links.push(`<a href="${escHtml(u)}">Фото ${idx + 1}</a>`));
   }
@@ -3108,14 +3133,16 @@ export function formatOverflowDigest(overflowEvents) {
 }
 
 // ===================== DISJOINT 11-WORKER PLANNER (ZERO OVERLAP!) =====================
-export function buildDisjoint11WorkerPlan(itemsMap, sitemapSet, rangeStart, rangeEnd, totalRangeShards = 10) {
+export function buildDisjoint11WorkerPlan(itemsMap, sitemapSet, rangeStart, rangeEnd, totalRangeShards = 10, euShards = 0) {
   const assigned = new Set();
 
   // Shard 11: Imminent-photo watcher — ALL tracked 404 items that ALREADY HAVE A NAME (Funko name first, then EAN name) and NO Funko photos yet!
   const funkoNamedNoPhoto = [];
   const eanNamedNoPhoto = [];
 
+  const inRange = (sku) => sku >= rangeStart && sku <= rangeEnd;
   for (const r of itemsMap.values()) {
+    if (!inRange(r.sku)) continue;
     if (!isDb404Kind(r.kind) || r.online || r.kind === "went_live" || r.hasPhotos) continue;
     if (normCleanText(r.name)) {
       funkoNamedNoPhoto.push(r.sku);
@@ -3135,6 +3162,7 @@ export function buildDisjoint11WorkerPlan(itemsMap, sitemapSet, rangeStart, rang
     if (assigned.has(sku)) continue;
     const prev = itemsMap.get(sku);
     const wasTracked404 = Boolean(prev && isDb404Kind(prev.kind) && !prev.online);
+    if (prev?.kind === "went_live" && prev.online) continue; // out in the US: announced once, not checked again
     if (sitemapSet.has(sku) && !wasTracked404) continue;
     if (prev && prev.kind === "already_live") continue;
     remaining.push(sku);
@@ -3187,6 +3215,17 @@ export function buildDisjoint11WorkerPlan(itemsMap, sitemapSet, rangeStart, rang
     skus: shard11Skus
   };
 
+  // Europe shards: the same SKU may be in a US shard too — no conflict, they write only rec.eu
+  const euSkus = Array.from(itemsMap.values())
+    .filter((r) => inRange(r.sku) && isEuHotRecord(r))
+    .sort((a, b) => Number(Boolean(b.eu?.dropAt || b.eu?.flag)) - Number(Boolean(a.eu?.dropAt || a.eu?.flag)) || b.sku - a.sku)
+    .map((r) => r.sku);
+  for (let e = 0; e < euShards; e++) {
+    const id = totalRangeShards + 2 + e;
+    const skus = euSkus.filter((_, idx) => idx % euShards === e);
+    shards[String(id)] = { id, role: "eu_watch", label: `Поток ${id} — Европа ${e + 1}/${euShards} (${skus.length} шт.)`, skus };
+  }
+
   return {
     createdAt: new Date().toISOString(),
     range: [rangeStart, rangeEnd],
@@ -3211,6 +3250,10 @@ function createLiveAlertManager(isInitialBaseline) {
   let tgDrainingPromise = null;
 
   const PRIORITY = {
+    eu_buyable: 110,
+    eu_live: 106,
+    eu_drop: 104,
+    eu_update: 70,
     new_photo_leak: 100,
     got_photos: 95,
     went_live: 90,
@@ -3314,6 +3357,9 @@ function createLiveAlertManager(isInitialBaseline) {
         type === "new_photo_leak" ||
         type === "got_photos" ||
         type === "went_live" ||
+        type === "eu_buyable" ||
+        type === "eu_live" ||
+        type === "eu_drop" ||
         type === "limited_update"
     );
 
@@ -3505,6 +3551,28 @@ async function scanAssignedSkus({
         } catch (_) {}
 
         const prevRec = itemsMap.get(sku);
+        // A tracked card must never be wiped by a temporary Funko error
+        if (!data?.product && prevRec && isDb404Kind(prevRec.kind)) {
+          if (!isInvalidProductAnswer(data)) {
+            const tries = (skuRetries.get(sku) || 0) + 1;
+            skuRetries.set(sku, tries);
+            if (tries <= 3) {
+              queue.unshift(sku);
+              await sleep(2000 * tries);
+            } else {
+              console.warn(`[WARN] SKU ${sku}: HTTP ${r.status} without product data — previous card kept`);
+            }
+            continue;
+          }
+          const missingRuns = (prevRec.missingRuns || 0) + 1;
+          if (missingRuns < 3) {
+            const kept = { ...prevRec, missingRuns, checkedAt: new Date().toISOString() };
+            itemsMap.set(sku, kept);
+            updatedItemsMap.set(sku, kept);
+            scannedCount++;
+            continue;
+          }
+        }
         const { rec, diffs, isNew404, newlyAddedImages } = parseSkuResponse(
           sku,
           r.status,
@@ -3659,6 +3727,263 @@ async function scanAssignedSkus({
   return { updatedItemsMap, scannedCount, total429s, abortedBy403, stoppedByDeadline };
 }
 
+// ===================== FUNKO EUROPE (SEPARATE rec.eu BLOCK — NEVER TOUCHES US FIELDS) =====================
+const EU_PLACEHOLDER_TIMES = new Set(["12:00 AM", "01:00 AM", "08:00 AM"]);
+
+/** "26/12" + "05:00 PM" + "GMT" -> { raw, at (ISO), text (KZT) }. Funko's 31/12 & 01/01 stubs return null. */
+export function parseEuDrop(dropsAtObj, nowMs = Date.now()) {
+  const dm = /^(\d{1,2})\/(\d{1,2})$/.exec(normCleanText(dropsAtObj?.formattedDropDate));
+  const tm = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(normCleanText(dropsAtObj?.formattedDropTime));
+  if (!dm || !tm) return null;
+  const day = Number(dm[1]);
+  const month = Number(dm[2]);
+  const timeStr = `${tm[1].padStart(2, "0")}:${tm[2]} ${tm[3].toUpperCase()}`;
+  const isStubDate = (day === 31 && month === 12) || (day === 1 && month === 1);
+  if (isStubDate && EU_PLACEHOLDER_TIMES.has(timeStr)) return null;
+
+  const tz = normCleanText(dropsAtObj.timeZone).toUpperCase();
+  const hour = (Number(tm[1]) % 12) + (tm[3].toUpperCase() === "PM" ? 12 : 0) - (tz === "BST" ? 1 : 0);
+  // Funko sends no year — take the one closest to today
+  const baseYear = new Date(nowMs).getUTCFullYear();
+  let best = NaN;
+  for (const y of [baseYear - 1, baseYear, baseYear + 1]) {
+    const t = Date.UTC(y, month - 1, day, hour, Number(tm[2]));
+    if (Number.isNaN(best) || Math.abs(t - nowMs) < Math.abs(best - nowMs)) best = t;
+  }
+  return {
+    raw: `${dm[0]} ${timeStr} ${tz}`.trim(),
+    at: new Date(best).toISOString(),
+    text: formatKztTime(new Date(best))
+  };
+}
+
+export function buildEuBlock(p, prevEu = null, nowMs = Date.now()) {
+  const priceValue = p.price?.sales?.value ?? null;
+  const drop = parseEuDrop(p.dropsAtObj, nowMs);
+  return {
+    price: priceValue ? normCleanText(p.price?.sales?.formatted) : "",
+    flag: p.flag && p.flag !== "null" ? normCleanText(p.flag) : "",
+    online: Boolean(p.online),
+    buyable: Boolean(p.online && p.available),
+    preorder: p.availability_status === "preorder",
+    released: Boolean(prevEu?.released || (p.online && p.available)), // has been on sale at least once
+    dropRaw: drop?.raw || "",
+    dropAt: drop?.at || "",
+    dropText: drop?.text || "",
+    url: p.pdpLink || "",
+    checkedAt: new Date(nowMs).toISOString()
+  };
+}
+
+export function detectEuUpdates(prevEu, next, nowMs = Date.now()) {
+  const prev = prevEu || {};
+  const diffs = [];
+  if (prev.released) return diffs; // only upcoming figures matter: no restock or sale alerts
+  const add = (field, before, after, summary) => diffs.push({ field, before, after, summary });
+
+  if (next.buyable && !prev.buyable) {
+    const how = next.preorder ? "можно оформить предзаказ" : "можно купить";
+    add("Наличие EU", prev.online ? "нет в наличии" : "не продавалась", how, `Европа: ${how}`);
+  }
+  if (next.online && !prev.online) {
+    add("Страница EU", "закрыта (404)", "открыта", "Страница открылась на европейском сайте Funko");
+  }
+  if (next.dropRaw && next.dropRaw !== (prev.dropRaw || "") && Date.parse(next.dropAt) > nowMs - 2 * 3600 * 1000) {
+    add("Старт продаж EU", prev.dropText || "не был назначен", next.dropText, `Старт продаж в Европе: ${next.dropText}`);
+  }
+  if (next.flag && next.flag !== (prev.flag || "")) {
+    add("Метка EU", prev.flag || "не было", next.flag, `Метка в Европе: ${next.flag}`);
+  }
+  if (next.price && next.price !== (prev.price || "")) {
+    add("Цена EU", prev.price || "не было", next.price, `Цена в Европе: ${prev.price ? prev.price + " -> " : ""}${next.price}`);
+  }
+  return diffs;
+}
+
+export function pickEuEventType(diffs) {
+  const has = (f) => diffs.some((d) => d.field === f);
+  if (has("Наличие EU")) return "eu_buyable";
+  if (has("Страница EU")) return "eu_live";
+  if (has("Старт продаж EU")) return "eu_drop";
+  return "eu_update";
+}
+
+/** SKUs worth checking in Europe: a name, a flag, photos, a limited edition, or already seen with EU data. */
+function isEuHotRecord(r) {
+  if (!isDb404Kind(r.kind)) return false;
+  if (r.kind === "went_live") return !r.eu?.released; // out in the US, but may still be upcoming in Europe
+  return Boolean(
+    normCleanText(r.name) ||
+      normCleanText(r.eanName) ||
+      normCleanText(r.flag) ||
+      r.hasPhotos ||
+      r.isLimited ||
+      r.eu?.price ||
+      r.eu?.flag ||
+      r.eu?.online
+  );
+}
+
+async function scanEuSkus({ skuList, itemsMap, euBaselineReady, alertMgr, onPeriodicCheckpoint }) {
+  const euUpdates = new Map();
+  const stats = { scannedCount: 0, total429s: 0, abortedBy403: false, stoppedByDeadline: false };
+  let staggerMs = BASE_STAGGER_SEC * 1000;
+  let blocksInRow = 0;
+  let lastCheckpointAt = Date.now();
+  let lastLogAt = Date.now();
+
+  const onStopSignal = (sig) => {
+    console.log(`[SIGNAL] Received ${sig} — saving EU checkpoint before exit...`);
+    try {
+      onPeriodicCheckpoint(`signal_${sig}`, euUpdates, stats);
+    } catch (_) {}
+    process.exit(0);
+  };
+  process.on("SIGINT", () => onStopSignal("SIGINT"));
+  process.on("SIGTERM", () => onStopSignal("SIGTERM"));
+
+  const queue = skuList.map((sku) => ({ sku, tries: 0 }));
+  while (queue.length > 0) {
+    if (Date.now() >= DEADLINE_MS) {
+      stats.stoppedByDeadline = true;
+      break;
+    }
+    const job = queue.shift();
+    const startedAt = Date.now();
+    const retryLater = async (why) => {
+      job.tries++;
+      if (job.tries <= 3) {
+        queue.unshift(job);
+        await sleep(2000 * job.tries);
+      } else {
+        console.warn(`[EU] SKU ${job.sku} skipped after 3 retries (${why}) — previous EU data kept`);
+      }
+    };
+
+    try {
+      const r = await fetchWithTimeout(
+        `${FUNKO_ORIGIN}/on/demandware.store/${EU_SITE_PATH}/Product-Variation?pid=${job.sku}`,
+        { headers: { Accept: "application/json", "Accept-Language": "en-GB,en;q=0.9" } },
+        15000
+      );
+
+      if (r.status === 429 || r.status === 403) {
+        blocksInRow++;
+        if (r.status === 429) {
+          stats.total429s++;
+          staggerMs = Math.min(3000, staggerMs * 1.15);
+        }
+        if (blocksInRow >= 8) {
+          stats.abortedBy403 = true;
+          console.error(`[EU] Repeated HTTP ${r.status} — stopping EU shard cleanly.`);
+          break;
+        }
+        queue.unshift(job);
+        const retryAfter = parseInt(r.headers.get("retry-after") || "", 10);
+        const waitSec = retryAfter > 0 ? Math.min(90, Math.max(12, retryAfter)) : Math.min(60, 18 * blocksInRow);
+        console.log(`[EU BACKOFF] HTTP ${r.status} -> waiting ${waitSec}s`);
+        await sleep(waitSec * 1000);
+        continue;
+      }
+      blocksInRow = 0;
+
+      let data = null;
+      try {
+        data = JSON.parse(await r.text());
+      } catch (_) {}
+
+      if (!data?.product) {
+        if (isInvalidProductAnswer(data)) stats.scannedCount++;
+        else await retryLater(`HTTP ${r.status}`);
+      } else {
+        const p = data.product;
+        const rec = itemsMap.get(job.sku);
+        const eu = buildEuBlock(p, rec?.eu);
+        euUpdates.set(job.sku, eu);
+        stats.scannedCount++;
+
+        // First ever EU pass only fills the base silently; later every change is an alert
+        if (rec && (rec.eu || euBaselineReady)) {
+          const diffs = detectEuUpdates(rec.eu, eu);
+          if (diffs.length > 0) {
+            const euPhotos = rec.hasPhotos
+              ? []
+              : (p.images?.["hi-res"] || [])
+                  .map((img) => normalizeImgUrl(img.url))
+                  .filter((u) => u && !u.includes("missing-product-image"));
+            const cardRec = {
+              ...rec,
+              eu,
+              name: cleanFunkoOfficialName(p.productName) || rec.name || "",
+              ...(euPhotos.length > 0 ? { hasPhotos: true, images: euPhotos, photoCount: euPhotos.length } : {})
+            };
+            alertMgr.registerAlert(job.sku, pickEuEventType(diffs), cardRec, diffs.map((d) => d.summary), diffs, [], false);
+          }
+        }
+      }
+    } catch (e) {
+      await retryLater(e?.message || String(e));
+    }
+
+    const now = Date.now();
+    if (now - lastLogAt >= 20000) {
+      lastLogAt = now;
+      console.log(`[EU PROGRESS] ${stats.scannedCount} done, ${queue.length} left | 429s=${stats.total429s} | alerts=${alertMgr.alertsMap.size}`);
+    }
+    if (now - lastCheckpointAt >= 2 * 60 * 1000) {
+      lastCheckpointAt = now;
+      onPeriodicCheckpoint("periodic_2m", euUpdates, stats);
+    }
+    const waitMs = staggerMs - (Date.now() - startedAt);
+    if (waitMs > 0 && queue.length > 0) await sleep(waitMs);
+  }
+
+  return { euUpdates, ...stats };
+}
+
+async function runEuShard(base, shardSpec) {
+  console.log(`[EU SHARD ${SHARD_ID}] Starting: ${shardSpec.label} | baselineReady=${Boolean(base.euBaselineReady)}`);
+  await refreshRecipients(true);
+
+  const itemsMap = new Map();
+  for (const it of base.items || []) itemsMap.set(Number(it.sku), it);
+  const alertMgr = createLiveAlertManager(!base.hasPriorBaseline);
+
+  const saveEuArtifact = (reason, euUpdates, stats) => {
+    if (DRY_RUN) return;
+    writeGzipJson(SHARD_OUT_FILE, {
+      shardId: SHARD_ID,
+      role: shardSpec.role,
+      label: shardSpec.label,
+      reason,
+      finishedAt: new Date().toISOString(),
+      scannedCount: 0,
+      euScannedCount: stats.scannedCount,
+      assignedCount: shardSpec.skus.length,
+      total429s: stats.total429s,
+      abortedBy403: stats.abortedBy403,
+      stoppedByDeadline: stats.stoppedByDeadline,
+      updatedItems: [],
+      euUpdates: Array.from(euUpdates, ([sku, eu]) => ({ sku, eu })),
+      historyEvents: alertMgr.historyEvents,
+      boxOnlyUpdates: [],
+      overflowAlerts: alertMgr.overflowAlerts,
+      alertsCount: alertMgr.alertsMap.size
+    });
+  };
+
+  const res = await scanEuSkus({
+    skuList: shardSpec.skus,
+    itemsMap,
+    euBaselineReady: Boolean(base.euBaselineReady),
+    alertMgr,
+    onPeriodicCheckpoint: saveEuArtifact
+  });
+  await alertMgr.drain();
+  saveEuArtifact("completed", res.euUpdates, res);
+  console.log(`[EU SHARD ${SHARD_ID}] Finished: ${res.scannedCount}/${shardSpec.skus.length}, alerts=${alertMgr.alertsMap.size}, 429s=${res.total429s}`);
+}
+
 // ===================== MODE 1: PREPARE + 12 EAN DBs =====================
 async function runPrepareMode() {
   const { itemsMap, eanDict, hasPriorBaseline } = loadState();
@@ -3777,11 +4102,15 @@ async function runPrepareMode() {
   }
 
   const sitemapSet = await fetchSitemapLiveSet();
-  const plan = buildDisjoint11WorkerPlan(itemsMap, sitemapSet, RANGE_START, RANGE_END, TOTAL_RANGE_SHARDS);
+  const plan = buildDisjoint11WorkerPlan(itemsMap, sitemapSet, RANGE_START, RANGE_END, TOTAL_RANGE_SHARDS, EU_SHARDS);
 
   for (const sh of Object.values(plan.shards)) {
     console.log(`[PLAN] ${sh.label}`);
   }
+
+  // "Silent first pass": alerts start only when almost all hot SKUs already have an EU snapshot
+  const euHot = Array.from(itemsMap.values()).filter((r) => r.sku >= RANGE_START && r.sku <= RANGE_END && isEuHotRecord(r));
+  const euBaselineReady = euHot.length > 0 && euHot.filter((r) => r.eu).length / euHot.length >= 0.9;
 
   await alertMgr.drain();
 
@@ -3792,6 +4121,7 @@ async function runPrepareMode() {
   writeGzipJson(path.join(BUNDLE_DIR, "base-state.json.gz"), {
     startedAtIso: new Date(RUN_STARTED_AT).toISOString(),
     hasPriorBaseline,
+    euBaselineReady,
     items: Array.from(itemsMap.values()).map(compactItemForSave),
     eanDict: dictObj,
     sitemapSkus: Array.from(sitemapSet),
@@ -3821,6 +4151,11 @@ async function runShardMode() {
   const shardSpec = plan.shards[String(SHARD_ID)];
   if (!shardSpec) {
     throw new Error(`Shard ${SHARD_ID} not found in plan.json`);
+  }
+
+  if (shardSpec.role === "eu_watch") {
+    await runEuShard(base, shardSpec);
+    return;
   }
 
   console.log(`[SHARD ${SHARD_ID}] Starting: ${shardSpec.label}`);
@@ -3930,6 +4265,8 @@ async function runMergeMode() {
   const allBoxOnly = [];
   const allOverflow = [...(base.prepareOverflow || [])];
   const completedShardIds = [];
+  const euUpdates = [];
+  let euScanned = 0;
 
   for (const file of shardFiles) {
     try {
@@ -3964,12 +4301,20 @@ async function runMergeMode() {
         }
         itemsMap.set(skuNum, item);
       }
+      if (Array.isArray(sh.euUpdates)) euUpdates.push(...sh.euUpdates);
+      euScanned += sh.euScannedCount || 0;
       if (Array.isArray(sh.historyEvents)) allNewHistory.push(...sh.historyEvents);
       if (Array.isArray(sh.boxOnlyUpdates)) allBoxOnly.push(...sh.boxOnlyUpdates);
       if (Array.isArray(sh.overflowAlerts)) allOverflow.push(...sh.overflowAlerts);
     } catch (e) {
       console.error(`[MERGE] Failed reading ${file}:`, e.message);
     }
+  }
+
+  // Applied after all US shards, so neither side can overwrite the other
+  for (const { sku, eu } of euUpdates) {
+    const item = itemsMap.get(Number(sku));
+    if (item && isDb404Kind(item.kind)) item.eu = eu;
   }
 
   if (base.hasPriorBaseline) {
@@ -4005,6 +4350,7 @@ async function runMergeMode() {
     isInitialBaseline,
     range: [RANGE_START, RANGE_END],
     scannedFunkoSkus: totalScanned,
+    scannedEuSkus: euScanned,
     total429s,
     abortedBy403: any403,
     stoppedByDeadline: anyDeadline,
@@ -4039,7 +4385,7 @@ async function runMergeMode() {
   }
 
   // Silent on normal completion — notify Telegram ONLY if shards failed / 403 / deadline / zero scanned!
-  const expectedShards = TOTAL_RANGE_SHARDS + 1;
+  const expectedShards = TOTAL_RANGE_SHARDS + 1 + EU_SHARDS;
   const missingShards = [];
   const completedSet = new Set(completedShardIds.map(Number));
   for (let s = 1; s <= expectedShards; s++) {
@@ -4227,7 +4573,7 @@ async function main() {
     }
     await refreshRecipients(true);
     await sendTelegramText(
-      `<b>Тест связи успешен</b>\n\nПараллельный сканер Funko (11 потоков + 12 EAN-баз, ${RANGE_START}–${RANGE_END}) подключён.\nВремя: ${escHtml(formatKztTime())}`
+      `<b>Тест связи успешен</b>\n\nПараллельный сканер Funko (${TOTAL_RANGE_SHARDS + 1} потоков US + ${EU_SHARDS} EU + 12 EAN-баз, ${RANGE_START}–${RANGE_END}) подключён.\nВремя: ${escHtml(formatKztTime())}`
     );
     return;
   }

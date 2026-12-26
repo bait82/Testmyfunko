@@ -78,6 +78,10 @@ function formatKztFilenameStamp(ms = Date.now()) {
 const EVENT_META = {
   new_photo_leak: { priority: 100, cat: "photos", badge: "НОВЫЙ СЛИВ С ФОТО", cls: "b-photo" },
   got_photos: { priority: 95, cat: "photos", badge: "ДОБАВЛЕНЫ ФОТО", cls: "b-photo" },
+  eu_buyable: { priority: 99, cat: "live", badge: "МОЖНО КУПИТЬ В ЕВРОПЕ", cls: "b-live" },
+  eu_live: { priority: 97, cat: "live", badge: "СТРАНИЦА ОТКРЫТА В ЕВРОПЕ", cls: "b-live" },
+  eu_drop: { priority: 96, cat: "live", badge: "СТАРТ ПРОДАЖ В ЕВРОПЕ", cls: "b-live" },
+  eu_update: { priority: 74, cat: "fields", badge: "ДАННЫЕ ИЗ ЕВРОПЫ", cls: "b-field" },
   went_live: { priority: 90, cat: "live", badge: "ВЫШЛА НА САЙТ", cls: "b-live" },
   limited_update: { priority: 85, cat: "limited", badge: "ЛИМИТКА / ТИРАЖ", cls: "b-lim" },
   new_series_figure: { priority: 80, cat: "new_cards", badge: "НОВАЯ СЕРИЯ", cls: "b-series" },
@@ -872,7 +876,11 @@ const HIST_TYPES = [
   ["new_extra_data", "НОВАЯ 404 С ДАННЫМИ", "ht-new"],
   ["new_figure_in_series", "НОВАЯ ФИГУРКА", "ht-new"],
   ["box_only_update", "НОМЕР КОРОБКИ", "ht-box"],
-  ["new_plain_stub", "НОВАЯ 404", "ht-new"]
+  ["new_plain_stub", "НОВАЯ 404", "ht-new"],
+  ["eu_buyable", "МОЖНО КУПИТЬ В ЕВРОПЕ", "ht-live"],
+  ["eu_live", "СТРАНИЦА ОТКРЫТА В ЕВРОПЕ", "ht-live"],
+  ["eu_drop", "СТАРТ ПРОДАЖ В ЕВРОПЕ", "ht-live"],
+  ["eu_update", "ДАННЫЕ ИЗ ЕВРОПЫ", "ht-field"]
 ];
 const HIST_TYPE_IDX = new Map(HIST_TYPES.map((t, idx) => [t[0], idx]));
 
@@ -1110,6 +1118,12 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
     if (r.specialFeature) meta.sf = String(r.specialFeature).trim();
     if (r.figureHeight) meta.fh = String(r.figureHeight).trim();
     if (r.pdpLink && r.pdpLink !== `https://funko.com/${sku}.html`) meta.pl = r.pdpLink;
+    if (r.eu && (r.eu.price || r.eu.flag || r.eu.online || r.eu.dropText)) {
+      const euState = r.eu.buyable
+        ? r.eu.preorder ? "Предзаказ открыт" : "В продаже"
+        : r.eu.online ? "Страница открыта, купить нельзя" : "Страница закрыта";
+      meta.eu = [r.eu.price || "", [euState, r.eu.flag].filter(Boolean).join(" · "), r.eu.dropText || "", r.eu.online ? r.eu.url || "" : ""];
+    }
     if (earliestMin) meta.fs = earliestMin;
     if (checkedMin) meta.ck = checkedMin;
     if (hasHistory) meta.lu = skuHistRaw[0][0];
@@ -2271,7 +2285,12 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
     html += '<div class="dg-item"><span>SKU (нажми скопировать)</span><strong class="dg-copy" data-copy="' + sku + '">' + sku + ' · FU' + sku + '</strong></div>';
     if (ean13) html += '<div class="dg-item"><span>EAN-13 (копировать)</span><strong class="dg-copy" data-copy="' + esc(ean13) + '">' + esc(ean13) + '</strong></div>';
     if (box) html += '<div class="dg-item"><span>Коробка</span><strong>#' + esc(box) + '</strong></div>';
-    if (price && price !== "—") html += '<div class="dg-item"><span>Цена Funko</span><strong>' + esc(price) + '</strong></div>';
+    if (price && price !== "—") html += '<div class="dg-item"><span>Цена US</span><strong>' + esc(price) + '</strong></div>';
+    if (m.eu) {
+      html += '<div class="dg-item"><span>Цена EU</span><strong>' + esc(m.eu[0] || "—") + '</strong></div>';
+      html += '<div class="dg-item"><span>Статус EU</span><strong class="txt">' + esc(m.eu[1]) + '</strong></div>';
+      if (m.eu[2]) html += '<div class="dg-item"><span>Старт продаж EU</span><strong>' + esc(m.eu[2]) + '</strong></div>';
+    }
     html += '<div class="dg-item"><span>Серия</span><strong class="txt">' + esc(ser) + (m.lc ? ' (' + esc(m.lc) + ')' : '') + '</strong></div>';
     if (name && eanName && name.toLowerCase() !== eanName.toLowerCase()) {
       html += '<div class="dg-item"><span>Имя из EAN</span><strong class="txt">' + esc(eanName) + '</strong></div>';
@@ -2292,7 +2311,9 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
 
     html += '<div class="drawer-links">';
     html += '<a href="' + esc(pdp) + '" target="_blank" rel="noopener" class="drawer-link primary">' + ((fl & 64) ? 'Открыть на Funko' : 'Страница 404') + '</a>';
-    html += '<a href="' + FUNKO_JSON + sku + '" target="_blank" rel="noopener" class="drawer-link">JSON Funko</a>';
+    html += '<a href="' + FUNKO_JSON + sku + '" target="_blank" rel="noopener" class="drawer-link">JSON US</a>';
+    html += '<a href="' + FUNKO_JSON.replace("Sites-FunkoUS-Site/en_US", "Sites-FunkoEU-Site/en_GB") + sku + '" target="_blank" rel="noopener" class="drawer-link">JSON EU</a>';
+    if (m.eu && m.eu[3]) html += '<a href="' + esc(m.eu[3]) + '" target="_blank" rel="noopener" class="drawer-link">Страница EU</a>';
     if (Array.isArray(m.el)) {
       for (var i = 0; i < m.el.length; i++) {
         html += '<a href="' + esc(m.el[i][1]) + '" target="_blank" rel="noopener" class="drawer-link">' + esc(m.el[i][0]) + '</a>';
@@ -2333,7 +2354,9 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
     if (fl & 32) tags.push('<span class="tag tag-spec">Flocked</span>');
     if (m && m.ex) tags.push('<span class="tag tag-spec">' + esc(m.ex) + '</span>');
     if (m && m.et) tags.push('<span class="tag tag-mute">ETA ' + esc(m.et) + '</span>');
-    if (price && price !== "—") tags.push('<span class="tag tag-mute">' + esc(price) + '</span>');
+    if (price && price !== "—") tags.push('<span class="tag tag-mute">' + (m && m.eu && m.eu[0] ? 'US ' : '') + esc(price) + '</span>');
+    if (m && m.eu && m.eu[0]) tags.push('<span class="tag tag-mute">EU ' + esc(m.eu[0]) + '</span>');
+    if (m && m.eu && m.eu[3]) tags.push('<span class="tag tag-live">Открыта в EU</span>');
     if (!name && eanName && m && m.sr && m.sr.length) {
       tags.push('<span class="tag tag-cobalt">' + esc(R[m.sr[0]]) + (m.sr.length > 1 ? ' +' + (m.sr.length - 1) : '') + '</span>');
     }
