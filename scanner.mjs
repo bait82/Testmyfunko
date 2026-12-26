@@ -3145,17 +3145,9 @@ async function runPrepareMode() {
     if (isDb404Kind(r.kind) && r.series) knownSeriesSet.add(normalizeSeriesKey(r.series));
   }
 
-  if (TG_BOT_TOKEN && activeRecipients.size > 0) {
-    await sendTelegramText(
-      [
-        `<b>ЗАПУСК ПАРАЛЛЕЛЬНОЙ ПРОВЕРКИ FUNKO (${RANGE_START}–${RANGE_END})</b>`,
-        `Старт: ${escHtml(formatKztTime())}`,
-        `Потоки: <b>${TOTAL_RANGE_SHARDS} равных потоков</b> диапазона + <b>11-й поток</b> (карточки с именем в ожидании фото) + ${SKIP_EAN ? "без EAN-баз" : "10 баз EAN (вкл. DSModellismo, Pokebreak, MysteryCollective, Innelec, Dobré-Knihy)"}`,
-        `В базе сейчас: <b>${itemsMap.size}</b> SKU. Все важные изменения и фото приходят сразу.`
-      ].join("\n"),
-      true
-    );
-  }
+  console.log(
+    `[PREPARE] Starting silent scan ${RANGE_START}-${RANGE_END} | shards=${TOTAL_RANGE_SHARDS}+1 | db=${itemsMap.size} SKUs | ${formatKztTime()}`
+  );
 
   const alertMgr = createLiveAlertManager(isInitialBaseline);
   const eanStats = { pf: 0, heo: 0, ds: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
@@ -3506,24 +3498,38 @@ async function runMergeMode() {
     await sendTelegramText(formatBoxOnlySummary(allBoxOnly), true);
   }
 
+  // Silent on normal completion — notify Telegram ONLY if shards failed / 403 / deadline / zero scanned!
   const expectedShards = TOTAL_RANGE_SHARDS + 1;
-  const reportLines = [
-    `<b>ПРОВЕРКА FUNKO ЗАВЕРШЕНА (${RANGE_START}–${RANGE_END})</b>`,
-    `Завершено: ${escHtml(formatKztTime())} (за <b>${durationMin} мин</b> в ${completedShardIds.length}/${expectedShards} потоках)`,
-    `Проверено SKU: <b>${totalScanned}</b> · Пауз 429: ${total429s}`,
-    `10 баз EAN: Heo ${eanStats.heo || 0} · PF ${eanStats.pf || 0} · DS ${eanStats.ds || 0} · PB ${eanStats.pb || 0} · MC ${eanStats.mc || 0} · IN ${eanStats.inn || 0} · DK ${eanStats.dk || 0} · EW ${eanStats.ew || 0} · KD ${eanStats.kd || 0} · IBS ${eanStats.ibs || 0}`,
-    "",
-    totalAlerts > 0 || allBoxOnly.length > 0
-      ? `<b>Итоги прохода:</b> отправлено карточек — <b>${totalAlerts}</b>${allBoxOnly.length > 0 ? `, смен только номера коробки — <b>${allBoxOnly.length}</b>` : ""}.`
-      : "Новых сливов и изменений за этот проход нет.",
-    `Всего скрытых 404 в базе: <b>${db404}</b> (с фото: ${withPhotos} · с данными: ${withExtra} · по EAN: ${eanDecodedCount}).`,
-    `<i>Чтобы выгрузить удобную HTML-витрину всех изменений за день или неделю, отправь боту /day или /week.</i>`
-  ];
-  if (any403) reportLines.push("Внимание: часть запросов временно получила HTTP 403.");
-  if (anyDeadline) reportLines.push("Внимание: один из потоков достиг лимита времени, прогресс сохранён.");
-
-  await sendTelegramText(reportLines.join("\n"), true);
-  console.log(`[MERGE] Done in ${durationMin}m. TotalScanned=${totalScanned}, Alerts=${totalAlerts}, BoxOnly=${allBoxOnly.length}`);
+  const missingShards = [];
+  const completedSet = new Set(completedShardIds.map(Number));
+  for (let s = 1; s <= expectedShards; s++) {
+    if (!completedSet.has(s)) missingShards.push(s);
+  }
+  const hasRunProblem = missingShards.length > 0 || any403 || anyDeadline || totalScanned === 0;
+  if (hasRunProblem) {
+    const issueLines = [
+      `<b>СБОЙ ВО ВРЕМЯ ПРОВЕРКИ FUNKO (${RANGE_START}–${RANGE_END})</b>`,
+      `Время: ${escHtml(formatKztTime())} (длительность: ${durationMin} мин)`
+    ];
+    if (missingShards.length > 0) {
+      issueLines.push(`• Не завершились потоки (${completedShardIds.length}/${expectedShards}): <b>#${missingShards.join(", #")}</b>`);
+    }
+    if (totalScanned === 0) {
+      issueLines.push("• Проверено <b>0 SKU</b> — данные не обновились.");
+    }
+    if (any403) {
+      issueLines.push("• Часть запросов получила <b>HTTP 403</b> от Funko.");
+    }
+    if (anyDeadline) {
+      issueLines.push("• Один из потоков упёрся в лимит времени (прогресс сохранён).");
+    }
+    if (process.env.GITHUB_SERVER_URL && process.env.GITHUB_REPOSITORY && process.env.GITHUB_RUN_ID) {
+      const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+      issueLines.push(`Лог запуска: ${escHtml(runUrl)}`);
+    }
+    await sendTelegramText(issueLines.join("\n"), true, { adminOnly: true });
+  }
+  console.log(`[MERGE] Done in ${durationMin}m (silent=${!hasRunProblem}). TotalScanned=${totalScanned}, Alerts=${totalAlerts}, BoxOnly=${allBoxOnly.length}, Shards=${completedShardIds.length}/${expectedShards}`);
 }
 
 // ===================== MODE 4: SINGLE (LOCAL / STANDALONE FALLBACK) =====================
@@ -3538,16 +3544,7 @@ async function runSingleMode() {
     if (isDb404Kind(r.kind) && r.series) knownSeriesSet.add(normalizeSeriesKey(r.series));
   }
 
-  if (TG_BOT_TOKEN && activeRecipients.size > 0) {
-    await sendTelegramText(
-      [
-        `<b>ЗАПУСК ПРОВЕРКИ FUNKO (${RANGE_START}–${RANGE_END})</b>`,
-        `Старт: ${escHtml(formatKztTime())}`,
-        `В базе сейчас: <b>${itemsMap.size}</b> SKU | Источники: Funko.com + ${SKIP_EAN ? "без EAN-баз" : "10 баз EAN"}`
-      ].join("\n"),
-      true
-    );
-  }
+  console.log(`[SINGLE] Starting silent scan ${RANGE_START}-${RANGE_END} | db=${itemsMap.size} SKUs | ${formatKztTime()}`);
 
   const alertMgr = createLiveAlertManager(isInitialBaseline);
   const hadPriorDsData = Array.from(eanDict.values()).some((v) => Boolean(v?.dsTitle));
@@ -3659,18 +3656,17 @@ async function runSingleMode() {
   if (alertMgr.overflowAlerts.length > 0) await sendTelegramText(formatOverflowDigest(alertMgr.overflowAlerts), true);
   if (alertMgr.boxOnlyUpdates.length > 0) await sendTelegramText(formatBoxOnlySummary(alertMgr.boxOnlyUpdates), true);
 
-  await sendTelegramText(
-    [
-      `<b>ПРОВЕРКА FUNKO ЗАВЕРШЕНА (${RANGE_START}–${RANGE_END})</b>`,
-      `Завершено: ${escHtml(formatKztTime())} (${durationMin} мин)`,
-      `Проверено SKU: <b>${scanRes.scannedCount}</b> · Пауз 429: ${scanRes.total429s}`,
-      alertMgr.alertsMap.size > 0 || alertMgr.boxOnlyUpdates.length > 0
-        ? `<b>Итоги прохода:</b> отправлено карточек — <b>${alertMgr.alertsMap.size}</b>${alertMgr.boxOnlyUpdates.length > 0 ? `, смен только коробки — <b>${alertMgr.boxOnlyUpdates.length}</b>` : ""}.`
-        : "Новых сливов и изменений за этот проход нет.",
-      `Всего в базе: <b>${db404}</b> (с фото: ${withPhotos} · с данными: ${withExtra} · по EAN: ${eanDecodedCount}).`
-    ].join("\n"),
-    true
-  );
+  if (scanRes.abortedBy403 || scanRes.stoppedByDeadline || scanRes.scannedCount === 0) {
+    const errLines = [
+      `<b>СБОЙ ВО ВРЕМЯ ПРОВЕРКИ FUNKO (${RANGE_START}–${RANGE_END})</b>`,
+      `Время: ${escHtml(formatKztTime())} (${durationMin} мин)`
+    ];
+    if (scanRes.scannedCount === 0) errLines.push("• Проверено 0 SKU.");
+    if (scanRes.abortedBy403) errLines.push("• Остановлено из-за HTTP 403.");
+    if (scanRes.stoppedByDeadline) errLines.push("• Достигнут лимит времени.");
+    await sendTelegramText(errLines.join("\n"), true, { adminOnly: true });
+  }
+  console.log(`[SINGLE] Done in ${durationMin}m. Scanned=${scanRes.scannedCount}, Alerts=${alertMgr.alertsMap.size}, BoxOnly=${alertMgr.boxOnlyUpdates.length}`);
 }
 
 // ===================== ENTRYPOINT =====================
