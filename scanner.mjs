@@ -150,6 +150,110 @@ export function extractNameFromShortDescription(rawShortDesc) {
   return "";
 }
 
+const DESC_CATEGORY_STOP_RE =
+  /^pop!\s*(?:animation|games|movies|television|tv|books|comics|marvel|disney|anime|rocks|sports|vinyl|protector|collectibles?|figures?|lineup|set|moment|premium|deluxe|super|jumbo|rides?|nooks?|covers?|plus|bitty)\s*$/i;
+
+export function extractMetadataFromLongDescription(rawDesc) {
+  const result = { nameHint: "", pieceCount: null, limitedTier: "", retailerName: "" };
+  const plain = htmlToPlainText(rawDesc || "");
+  if (!plain || isInternalFunkoStaffNote(plain)) return result;
+
+  // 1. Exact piece count & Limited Edition tier inside Funko prose:
+  //    e.g. "Only 750 of this Limited Edition – GRAIL collectible were made!"
+  const leMatch = plain.match(
+    /\bonly\s+([\d,]{2,7})\s+of\s+this\s+limited\s+edition\s*[–—-]\s*([a-z]+)\s+collectible\s+were\s+made/i
+  );
+  if (leMatch) {
+    const pcs = Number(leMatch[1].replace(/,/g, ""));
+    if (pcs > 0 && pcs <= 50000) result.pieceCount = pcs;
+    const tierRaw = leMatch[2].toLowerCase();
+    const tierMap = {
+      grail: "Grail LE",
+      legendary: "Legendary LE",
+      royalty: "Royalty LE",
+      mythic: "Mythic LE",
+      ultimate: "Ultimate LE",
+      ultra: "Ultra LE",
+      elite: "Elite LE",
+      supreme: "Supreme LE"
+    };
+    result.limitedTier = tierMap[tierRaw] || `${leMatch[2][0].toUpperCase()}${leMatch[2].slice(1).toLowerCase()} LE`;
+  }
+
+  // 2. Retailer exclusive mention: "Find more Funko products at Amazon."
+  const retMatch = plain.match(/Find\s+more\s+Funko\s+products\s+at\s+([A-Za-z0-9 &'.-]+?)\./i);
+  if (retMatch) {
+    const ret = normCleanText(retMatch[1]);
+    if (ret && ret.length <= 40 && !/^funko$/i.test(ret)) result.retailerName = ret;
+  }
+
+  // 3. Clean product / character name hint from prose
+  const cleanPhrase = (s) =>
+    normCleanText(
+      String(s || "")
+        .replace(/[™®]/g, "")
+        .replace(/\bPOP!/g, "Pop!")
+        .replace(/\s+(?:is|are|has|was|will|to|when|as|for|from|into|directly|a\s+place|with\s+(?:his|her|their)\s+fellow|in\s+your|off\s+the)\b[\s\S]*$/i, "")
+        .replace(/[,;:\-–—\s]+$/, "")
+    );
+
+  // 3a. Multi-character 3-pack / 2-pack: "POP! Rhysand™, POP! Cassian, and POP! Azriel!"
+  const threePackM = plain.match(/\bPOP!\s+([A-Z][^!?.]{1,30}),\s*POP!\s+([A-Z][^!?.]{1,30}),?\s+and\s+POP!\s+([A-Z][^!?.]{1,30})/i);
+  if (threePackM) {
+    const names = [threePackM[1], threePackM[2], threePackM[3]].map((x) => cleanPhrase(x));
+    const packSuffix = /\b3-?pack\b/i.test(plain) ? " (3-Pack)" : "";
+    result.nameHint = `Pop! ${names[0]}, ${names[1]} & ${names[2]}${packSuffix}`;
+    return result;
+  }
+
+  // 3b. POP! Moment: "POP! Moment Feyre™ and Rhysand™"
+  const momentM = plain.match(/\b(POP!\s+Moment\s+[A-Z0-9][^!?.]{2,65})/i);
+  if (momentM) {
+    const cleaned = cleanPhrase(momentM[1]);
+    if (cleaned.length >= 12) {
+      result.nameHint = cleaned;
+      return result;
+    }
+  }
+
+  // 3c. Standard POP! / POP! Premium / POP! Deluxe / Bitty POP! mention
+  const popRe = /\b((?:Bitty\s+)?POP!(?:\s+(?:Premium|Deluxe|Super|Jumbo|Ride|Plus|Mystery|&\s*Buddy))?\s+[A-Z0-9][^!?.;\n]{1,65})/gi;
+  let pm;
+  while ((pm = popRe.exec(plain)) !== null) {
+    const rawCand = pm[1];
+    const cand = cleanPhrase(rawCand);
+    if (!cand || cand.length < 7) continue;
+    if (DESC_CATEGORY_STOP_RE.test(cand)) continue;
+    if (/^pop!\s*(?:animation|games|movies|television|books|comics|marvel|disney)\s+(?:collection|lineup|set)\b/i.test(cand)) continue;
+    if (/^pop!\s*(?:collectibles?|figures?|protector)\b/i.test(cand)) continue;
+
+    // Check immediate prefix right before POP! for Glow-in-the-Dark / Flocked modifiers
+    const beforeCtx = plain.slice(Math.max(0, pm.index - 45), pm.index);
+    let finalName = cand;
+    if (/glow[- ]in[- ]the[- ]dark/i.test(beforeCtx) && !/glow/i.test(finalName)) {
+      finalName += " (Glow-in-the-Dark)";
+    }
+    if (/\bflocked\b/i.test(beforeCtx) && !/flocked/i.test(finalName)) {
+      finalName += " (Flocked)";
+    }
+    result.nameHint = finalName;
+    return result;
+  }
+
+  // 3d. Non-Pop specialty items like "Disney Pixar Mini Glitter Globes!" or "Mini XL Sauron"
+  const plainNoTm = plain.replace(/[™®]/g, "");
+  const globeM = plainNoTm.match(/\bwith\s+(?:exclusive\s+)?([A-Z][A-Za-z0-9 '&:-]{2,50}?\s+Mini\s+Glitter\s+Globes)\b/i);
+  if (globeM) {
+    result.nameHint = cleanPhrase(globeM[1]);
+    return result;
+  }
+  const miniXlM = plainNoTm.match(/\b(Mini\s+XL\s+[A-Z][A-Za-z0-9 '&-]{2,45})/);
+  if (miniXlM) {
+    result.nameHint = cleanPhrase(miniXlM[1]);
+  }
+  return result;
+}
+
 function normalizeSeriesKey(s) {
   return normCleanText(s).toLowerCase();
 }
@@ -263,9 +367,27 @@ function sanitizeLegacyRecordLimited(item) {
     const cleaned = cleanFunkoOfficialName(item.name);
     if (cleaned !== item.name) item.name = cleaned;
   }
-  if (!item.name && item.description) {
-    const fromShort = extractNameFromShortDescription(item.description);
-    if (fromShort) item.name = fromShort;
+  if (item.description) {
+    const descMeta = extractMetadataFromLongDescription(item.description);
+    if (!item.name) {
+      const fromShort = extractNameFromShortDescription(item.description);
+      if (fromShort) {
+        item.name = fromShort;
+      } else if (!item.eanName && descMeta.nameHint) {
+        item.name = descMeta.nameHint;
+      }
+    }
+    if (descMeta.pieceCount && !item.loyaltyExclusivePieceCount) {
+      item.loyaltyExclusivePieceCount = descMeta.pieceCount;
+      item.isLimited = true;
+    }
+    if (descMeta.limitedTier && (!item.loyaltyExclusiveFlag || isRegularStoreOrExclusiveFlag(item.loyaltyExclusiveFlag))) {
+      item.loyaltyExclusiveFlag = descMeta.limitedTier;
+      item.isLimited = true;
+    }
+    if (descMeta.retailerName && !item.retailerName) {
+      item.retailerName = descMeta.retailerName;
+    }
   }
   if (isRegularStoreOrExclusiveFlag(item.loyaltyExclusiveFlag)) {
     if (!item.exclusivity && /exclusive/i.test(item.loyaltyExclusiveFlag)) {
@@ -731,7 +853,7 @@ export function appendChangeLogEntry(item, ev) {
   }
 }
 
-// ===================== 10 VERIFIED EAN DATABASES (9 SERVER + DOBRÉ-KNIHY SYNC) =====================
+// ===================== 11 VERIFIED EAN DATABASES (10 SERVER + DOBRÉ-KNIHY SYNC) =====================
 function mergeEanDictEntry(eanDict, barcode, patch) {
   const upc = normalizeBarcodeToUpc12(barcode);
   if (!upc) return null;
@@ -747,7 +869,7 @@ function mergeEanDictEntry(eanDict, barcode, patch) {
 function isGenericPlaceholderTitle(s) {
   const v = normCleanText(s);
   if (!v) return true;
-  return /\bFunko\s+POP!?\s+\d+\b|\bImg\s+Pop\s+\d+\b|\bPOP!?\s+\d+\b|\bCHAR\s*\d+\b|\bTBD\b/i.test(v);
+  return /\bFunko\s+POP!?\s*\d+\b|\bImg\s+Pop\s+\d+\b|\bPOP!?\s*\d+\b|\bCHAR\s*\d+\b|\bTBD\b/i.test(v);
 }
 
 export function synthesizeBestEanTitle(entry) {
@@ -760,10 +882,11 @@ export function synthesizeBestEanTitle(entry) {
   const kd = normCleanText(entry.kdTitle || "");
   const ibs = normCleanText(entry.ibsTitle || "");
   const inn = normCleanText(entry.inTitle || "");
+  const rx = normCleanText(entry.rxTitle || "");
   let ew = normCleanText(entry.ewTitle || "");
   if (ew) ew = ew.replace(/\s+Funko\s+Pop!?\s+Figur$/i, "").trim();
 
-  const candidates = [pf, heo, ds, dk, mc, pb, kd, ibs, inn, ew].filter(Boolean);
+  const candidates = [pf, heo, ds, dk, mc, pb, kd, ibs, inn, rx, ew].filter(Boolean);
   const realCandidates = candidates.filter((c) => !isGenericPlaceholderTitle(c));
 
   // Priority 1: If ANY source explicitly has a Limited Edition tier (Ultra LE / Supreme LE / Elite LE / Limited Edition),
@@ -805,8 +928,13 @@ export function applyEanEntryToRecord(rec, entry) {
     )
   );
   const rawHasLeUpgrade = Boolean(EAN_LIMITED_TIER_RE.test(rawBestName) && !EAN_LIMITED_TIER_RE.test(prevEanName));
+  const bothPlaceholders = Boolean(
+    prevEanName && rawBestName && isGenericPlaceholderTitle(prevEanName) && isGenericPlaceholderTitle(rawBestName)
+  );
   const bestName =
     prevEanName && !isGenericPlaceholderTitle(prevEanName) && !hasHigherPriorityEnglishTitle && !rawHasLeUpgrade
+      ? prevEanName
+      : bothPlaceholders && !rawHasLeUpgrade && prevEanName.length >= rawBestName.length
       ? prevEanName
       : rawBestName;
   const hasExtra = Boolean(
@@ -832,6 +960,7 @@ export function applyEanEntryToRecord(rec, entry) {
   if (entry.heoTitle || entry.heoImageUrl) sources.push("Heo");
   if (entry.dsTitle || entry.dsImageUrl) sources.push("DSModellismo");
   if (entry.dkTitle || entry.dkImageUrl) sources.push(entry.dkSource || "DobréKnihy");
+  if (entry.rxTitle) sources.push("Reflexshop");
   if (entry.mcTitle || entry.mcImageUrl) sources.push("MysteryCollective");
   if (entry.pbTitle || entry.pbImageUrl) sources.push("Pokebreak");
   if (entry.inTitle || entry.inImageUrl || entry.inEta) sources.push("Innelec");
@@ -844,6 +973,7 @@ export function applyEanEntryToRecord(rec, entry) {
     entry.heoTitle,
     entry.dsTitle,
     entry.dkTitle,
+    entry.rxTitle,
     entry.mcTitle,
     entry.pbTitle,
     entry.inTitle,
@@ -900,6 +1030,7 @@ export function applyEanEntryToRecord(rec, entry) {
     heo: entry.heoUrl || rec.eanLinks?.heo || "",
     dsmodellismo: entry.dsUrl || rec.eanLinks?.dsmodellismo || "",
     dobreknihy: entry.dkUrl || rec.eanLinks?.dobreknihy || "",
+    reflexshop: entry.rxUrl || rec.eanLinks?.reflexshop || "",
     mysterycollective: entry.mcUrl || rec.eanLinks?.mysterycollective || "",
     pokebreak: entry.pbUrl || rec.eanLinks?.pokebreak || "",
     innelec: entry.inUrl || rec.eanLinks?.innelec || "",
@@ -1815,7 +1946,7 @@ async function fetchInnelec(eanDict, isFullBackfill = false) {
       // Only call free fallback translator when no other English DB already provides a non-stub name!
       const hasOtherRealName =
         existing &&
-        [existing.pfName, existing.heoTitle, existing.dsTitle, existing.dkTitle, existing.mcTitle, existing.pbTitle].some(
+        [existing.pfName, existing.heoTitle, existing.dsTitle, existing.dkTitle, existing.rxTitle, existing.mcTitle, existing.pbTitle].some(
           (t) => t && !isGenericPlaceholderTitle(t)
         );
       if (!hasOtherRealName) {
@@ -1826,6 +1957,192 @@ async function fetchInnelec(eanDict, isFullBackfill = false) {
     mergeEanDictEntry(eanDict, upc, patch);
     ingested++;
   }
+  return ingested;
+}
+
+// 11. Reflexshop.hu — Hungarian retailer with open gzipped sitemap mirroring raw EU B2B Funko preorders (2027 Supreme/Ultra/Elite LEs, zero Cloudflare!)
+function isValidFunkoUpc12(code) {
+  const u = normalizeBarcodeToUpc12(code);
+  if (!u) return false;
+  const sku = upcToFunkoSku(u);
+  if (!sku) return false;
+  return calcUPC(sku) === u;
+}
+
+export function parseReflexshopProductHtml(html, url) {
+  const raw = String(html || "");
+  if (!raw || raw.length < 200) return null;
+
+  let h1 = "";
+  const h1m = raw.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+  if (h1m) h1 = normCleanText(htmlToPlainText(h1m[1]));
+
+  let ldName = "";
+  let ldSku = "";
+  let ldGtin = "";
+  let ldPrice = "";
+
+  const ldRe = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let lm;
+  while ((lm = ldRe.exec(raw)) !== null) {
+    try {
+      const parsed = JSON.parse(lm[1].trim());
+      const stack = Array.isArray(parsed) ? [...parsed] : [parsed];
+      while (stack.length > 0) {
+        const node = stack.shift();
+        if (!node || typeof node !== "object") continue;
+        if (Array.isArray(node["@graph"])) stack.push(...node["@graph"]);
+        const types = Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]];
+        if (types.some((t) => String(t || "").toLowerCase() === "product")) {
+          if (!ldName && typeof node.name === "string") ldName = normCleanText(htmlToPlainText(node.name));
+          if (!ldSku && node.sku) ldSku = String(node.sku).trim();
+          const g = node.gtin13 || node.gtin12 || node.gtin || node.ean;
+          if (!ldGtin && g) ldGtin = String(g).trim();
+          const off = Array.isArray(node.offers) ? node.offers[0] : node.offers;
+          if (!ldPrice && off && off.price) {
+            const pVal = String(off.price).replace(/\s+/g, "");
+            const cur = String(off.priceCurrency || "HUF").trim();
+            if (/^\d+(?:[.,]\d+)?$/.test(pVal)) ldPrice = `${pVal} ${cur}`;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  let upc = "";
+  if (ldGtin && isValidFunkoUpc12(ldGtin)) {
+    upc = normalizeBarcodeToUpc12(ldGtin);
+  }
+  // Prefer authentic GS1 barcode printed in main product HTML over hand-typed store SKU (catches store SKU typos like FU91648 vs EAN 889698914680!)
+  const mainHtml = raw.split(/id=["'](?:related|recommended|kapcsolodo)/i)[0] || raw;
+  const foundUpcs = new Set();
+  const upcRe = /\b0?(889698\d{6}|199014\d{6})\b/g;
+  let bm;
+  while ((bm = upcRe.exec(mainHtml)) !== null) {
+    if (isValidFunkoUpc12(bm[1])) foundUpcs.add(bm[1]);
+  }
+  if (!upc && foundUpcs.size === 1) {
+    upc = Array.from(foundUpcs)[0];
+  }
+  if (!upc && ldSku) {
+    const sm = ldSku.match(/^F[UK](\d{5,6})$/i);
+    if (sm) {
+      const skuNum = Number(sm[1]);
+      if (skuNum >= 10000 && skuNum <= 199999) {
+        const computed = calcUPC(skuNum);
+        if (computed && (foundUpcs.size === 0 || foundUpcs.has(computed))) {
+          upc = computed;
+        }
+      }
+    }
+  }
+  if (!upc) return null;
+
+  const title = h1 || ldName;
+  if (!title || title.length < 4 || /nem\s+található|404\s+hiba/i.test(title)) return null;
+
+  // NOTE: Do NOT attach Reflexshop image URLs — their /img/.../FUxxxx.webp returns a blank image/gif placeholder.
+  const patch = {
+    rxTitle: title,
+    rxUrl: url
+  };
+  if (ldPrice) patch.rxPriceHuf = ldPrice;
+  return { upc, patch };
+}
+
+export async function fetchReflexshop(eanDict, isFullBackfill = false) {
+  const SITEMAP_GZ_URL = "https://reflexshop.hu/sitemap-reflexshop_hu-1.xml.gz";
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    Accept: "application/xml,text/xml,text/html,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9,hu;q=0.7"
+  };
+
+  let xmlText = "";
+  try {
+    const r = await fetchWithTimeout(SITEMAP_GZ_URL, { headers }, 30000);
+    if (!r.ok) {
+      console.warn(`[RX] Sitemap HTTP ${r.status}`);
+      return 0;
+    }
+    const buf = Buffer.from(await r.arrayBuffer());
+    xmlText = buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b ? zlib.gunzipSync(buf).toString("utf8") : buf.toString("utf8");
+  } catch (e) {
+    console.warn(`[RX] Sitemap error: ${e.message}`);
+    return 0;
+  }
+
+  // Raw B2B preorders on Reflexshop use uppercase "/Funko-"; also capture lowercase LE slugs just in case
+  const allUrls = [];
+  const seen = new Set();
+  const locRe = /<loc>(https:\/\/reflexshop\.hu\/[^<]+)<\/loc>/g;
+  let m;
+  while ((m = locRe.exec(xmlText)) !== null) {
+    const u = m[1].trim();
+    const isRawB2b = /^https:\/\/reflexshop\.hu\/Funko-/i.test(u) && u.includes("/Funko-");
+    const isLowerLe = /^https:\/\/reflexshop\.hu\/funko-pop-[^/]*(?:supreme|ultra|elite|grail|legendary|limited)/i.test(u);
+    if (!isRawB2b && !isLowerLe) continue;
+    if (seen.has(u)) continue;
+    seen.add(u);
+    allUrls.push(u);
+  }
+  if (allUrls.length === 0) return 0;
+
+  const knownRxUrls = new Set();
+  for (const v of eanDict.values()) {
+    if (v?.rxUrl) knownRxUrls.add(v.rxUrl);
+  }
+
+  // Reverse so newest URLs appended to sitemap are prioritized first
+  const newestFirst = allUrls.slice().reverse();
+  const maxUrls = isFullBackfill ? 1000 : 120;
+  const targets = isFullBackfill
+    ? newestFirst.slice(0, maxUrls)
+    : newestFirst.filter((u) => !knownRxUrls.has(u)).slice(0, maxUrls);
+
+  if (targets.length === 0) {
+    console.log(`[RX] Sitemap checked (${allUrls.length} B2B URLs): 0 new URLs`);
+    return 0;
+  }
+
+  const CONCURRENCY = 6;
+  let idx = 0;
+  let ingested = 0;
+  let consecutiveBlocks = 0;
+  let aborted = false;
+
+  async function worker() {
+    while (!aborted) {
+      const i = idx++;
+      if (i >= targets.length) break;
+      const url = targets[i];
+      try {
+        const res = await fetchWithTimeout(url, { headers }, 12000);
+        if (res.status === 403 || res.status === 429) {
+          consecutiveBlocks++;
+          if (consecutiveBlocks >= 5) {
+            aborted = true;
+            console.warn(`[RX] Repeated HTTP ${res.status}, stopping early`);
+            break;
+          }
+          await sleep(800);
+          continue;
+        }
+        consecutiveBlocks = 0;
+        if (!res.ok) continue;
+        const html = await res.text();
+        const parsed = parseReflexshopProductHtml(html, url);
+        if (parsed) {
+          mergeEanDictEntry(eanDict, parsed.upc, parsed.patch);
+          ingested++;
+        }
+      } catch (_) {}
+      await sleep(80);
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, targets.length) }, () => worker()));
+  console.log(`[RX] Scanned ${Math.min(idx, targets.length)}/${targets.length} URLs (total B2B=${allUrls.length}), ingested=${ingested}`);
   return ingested;
 }
 
@@ -1905,13 +2222,14 @@ function parseSkuResponse(sku, httpStatus, data, inSitemap, prevRec, eanDict) {
 
   const descText = htmlToPlainText(p.longDescription || p.shortDescription || p.productDescription || "");
   const heightMatch = descText.match(/approximately\s+([\d.]+\s*in\s*(?:\([^)]+\))?)/i);
+  const descMeta = extractMetadataFromLongDescription(descText);
 
   const rawLoyaltyFlag = p.loyaltyExclusiveFlag && p.loyaltyExclusiveFlag !== "null" ? normCleanText(p.loyaltyExclusiveFlag) : "";
-  const loyaltyFlag = isRegularStoreOrExclusiveFlag(rawLoyaltyFlag) ? "" : rawLoyaltyFlag;
+  const loyaltyFlag = (isRegularStoreOrExclusiveFlag(rawLoyaltyFlag) ? "" : rawLoyaltyFlag) || descMeta.limitedTier || "";
   const pieceCount =
     typeof p.loyaltyExclusivePieceCount === "number" && p.loyaltyExclusivePieceCount > 0
       ? p.loyaltyExclusivePieceCount
-      : null;
+      : descMeta.pieceCount || null;
   const generalFlag = p.flag && p.flag !== "null" ? normCleanText(p.flag) : "";
   const hasTrueLimitedGeneralFlag =
     /supreme|legendary|grail|ultra|royalty|limited/i.test(generalFlag) && !isRegularStoreOrExclusiveFlag(generalFlag);
@@ -1975,7 +2293,7 @@ function parseSkuResponse(sku, httpStatus, data, inSitemap, prevRec, eanDict) {
     loyaltyExclusivePieceCount: pieceCount,
     flag: generalFlag,
     exclusivity: normCleanText(p.exclusivity || ""),
-    retailerName: normCleanText(p.retailerName || ""),
+    retailerName: normCleanText(p.retailerName || "") || descMeta.retailerName || "",
     hasOctane5:
       (typeof p.pdpContent === "string" && p.pdpContent.toLowerCase().includes("octane5")) ||
       descText.toLowerCase().includes("octane5"),
@@ -2018,6 +2336,10 @@ function parseSkuResponse(sku, httpStatus, data, inSitemap, prevRec, eanDict) {
 
   const cachedEan = upc ? eanDict.get(upc) : null;
   if (cachedEan) applyEanEntryToRecord(rec, cachedEan);
+  const hadDescFallbackName = Boolean(prevRec?.name && descMeta.nameHint && prevRec.name === descMeta.nameHint);
+  if (!rec.name && descMeta.nameHint && (!rec.eanName || hadDescFallbackName)) {
+    rec.name = descMeta.nameHint;
+  }
   normalizeRecordKind(rec);
 
   const isBrandNew404 = !prevRec || prevRec.kind === "uncreated_404";
@@ -2489,6 +2811,7 @@ export function formatAlertCard(event) {
   if (r.eanLinks?.pokebreak) links.push(`<a href="${escHtml(r.eanLinks.pokebreak)}">Pokebreak</a>`);
   if (r.eanLinks?.innelec) links.push(`<a href="${escHtml(r.eanLinks.innelec)}">Innelec</a>`);
   if (r.eanLinks?.dobreknihy) links.push(`<a href="${escHtml(r.eanLinks.dobreknihy)}">Dobré-Knihy</a>`);
+  if (r.eanLinks?.reflexshop) links.push(`<a href="${escHtml(r.eanLinks.reflexshop)}">Reflexshop</a>`);
   if (r.eanLinks?.palletfly) links.push(`<a href="${escHtml(r.eanLinks.palletfly)}">Palletfly</a>`);
   lines.push(`<b>Ссылки:</b> ${links.join(" · ")}`);
 
@@ -3129,12 +3452,13 @@ async function scanAssignedSkus({
   return { updatedItemsMap, scannedCount, total429s, abortedBy403, stoppedByDeadline };
 }
 
-// ===================== MODE 1: PREPARE + 10 EAN DBs =====================
+// ===================== MODE 1: PREPARE + 11 EAN DBs =====================
 async function runPrepareMode() {
   const { itemsMap, eanDict, hasPriorBaseline } = loadState();
   const isInitialBaseline = !hasPriorBaseline;
   const hadPriorDsData = Array.from(eanDict.values()).some((v) => Boolean(v?.dsTitle));
   const hadPriorDkData = Array.from(eanDict.values()).some((v) => Boolean(v?.dkTitle));
+  const hadPriorRxData = Array.from(eanDict.values()).some((v) => Boolean(v?.rxTitle));
   const hadPriorPbData = Array.from(eanDict.values()).some((v) => Boolean(v?.pbTitle));
   const hadPriorMcData = Array.from(eanDict.values()).some((v) => Boolean(v?.mcTitle));
   const hadPriorInData = Array.from(eanDict.values()).some((v) => Boolean(v?.inTitle || v?.inEta));
@@ -3150,14 +3474,15 @@ async function runPrepareMode() {
   );
 
   const alertMgr = createLiveAlertManager(isInitialBaseline);
-  const eanStats = { pf: 0, heo: 0, ds: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
+  const eanStats = { pf: 0, heo: 0, ds: 0, rx: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
 
   if (!SKIP_EAN) {
-    console.log(`[PREPARE] Polling bulk EAN databases (Palletfly, Heo, DSModellismo [full=${!hadPriorDsData}], Pokebreak [full=${!hadPriorPbData}], MysteryCollective [single-only], Innelec [full=${!hadPriorInData}], KnihyDobrovsky, IBS) + Dobré-Knihy sync file...`);
-    const [pf, heo, ds, pb, mc, inn, kd, ibs] = await Promise.all([
+    console.log(`[PREPARE] Polling 11 EAN databases (Palletfly, Heo, DSModellismo [full=${!hadPriorDsData}], Reflexshop [full=${!hadPriorRxData}], Pokebreak [full=${!hadPriorPbData}], MysteryCollective [single-only], Innelec [full=${!hadPriorInData}], KnihyDobrovsky, IBS) + Dobré-Knihy sync file...`);
+    const [pf, heo, ds, rx, pb, mc, inn, kd, ibs] = await Promise.all([
       fetchPalletfly(eanDict, isInitialBaseline),
       fetchHeo(eanDict, isInitialBaseline),
       fetchDsModellismo(eanDict, isInitialBaseline || !hadPriorDsData),
+      fetchReflexshop(eanDict, isInitialBaseline || !hadPriorRxData),
       fetchPokebreak(eanDict, isInitialBaseline || !hadPriorPbData),
       fetchMysteryCollective(eanDict),
       fetchInnelec(eanDict, isInitialBaseline || !hadPriorInData),
@@ -3168,13 +3493,14 @@ async function runPrepareMode() {
     eanStats.pf = pf;
     eanStats.heo = heo;
     eanStats.ds = ds;
+    eanStats.rx = rx;
     eanStats.pb = pb;
     eanStats.mc = mc;
     eanStats.inn = inn;
     eanStats.dk = dk;
     eanStats.kd = kd;
     eanStats.ibs = ibs;
-    console.log(`[PREPARE] Bulk EAN done: PF=${pf}, Heo=${heo}, DS=${ds}, PB=${pb}, MC=${mc}, IN=${inn}, DK=${dk}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
+    console.log(`[PREPARE] Bulk EAN done: PF=${pf}, Heo=${heo}, DS=${ds}, RX=${rx}, PB=${pb}, MC=${mc}, IN=${inn}, DK=${dk}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
 
     const firstTimeBackfillReveals = [];
     let firstTimeBackfillEtaCount = 0;
@@ -3190,12 +3516,14 @@ async function runPrepareMode() {
       if (res.changed && !isInitialBaseline) {
         const isFirstDs = !hadPriorDsData && Boolean(entry.dsTitle || entry.dsImageUrl || entry.dsEta);
         const isFirstDk = !hadPriorDkData && Boolean(entry.dkTitle || entry.dkImageUrl || entry.dkEta);
+        const isFirstRx = !hadPriorRxData && Boolean(entry.rxTitle);
         const isFirstPb = !hadPriorPbData && Boolean(entry.pbTitle || entry.pbImageUrl);
         const isFirstMc = !hadPriorMcData && Boolean(entry.mcTitle || entry.mcImageUrl || entry.mcEta);
         const isFirstIn = !hadPriorInData && Boolean(entry.inTitle || entry.inImageUrl || entry.inEta);
-        if (isFirstDs || isFirstDk || isFirstPb || isFirstMc || isFirstIn) {
+        if (isFirstDs || isFirstDk || isFirstRx || isFirstPb || isFirstMc || isFirstIn) {
           if (isFirstDs) backfillLabels.add("DSModellismo.it");
           if (isFirstDk) backfillLabels.add("Dobré-Knihy.cz");
+          if (isFirstRx) backfillLabels.add("Reflexshop.hu");
           if (isFirstPb) backfillLabels.add("Pokebreak.eu");
           if (isFirstMc) backfillLabels.add("MysteryCollective.com");
           if (isFirstIn) backfillLabels.add("Innelec.com");
@@ -3548,15 +3876,17 @@ async function runSingleMode() {
 
   const alertMgr = createLiveAlertManager(isInitialBaseline);
   const hadPriorDsData = Array.from(eanDict.values()).some((v) => Boolean(v?.dsTitle));
+  const hadPriorRxData = Array.from(eanDict.values()).some((v) => Boolean(v?.rxTitle));
   const hadPriorPbData = Array.from(eanDict.values()).some((v) => Boolean(v?.pbTitle));
   const hadPriorInData = Array.from(eanDict.values()).some((v) => Boolean(v?.inTitle || v?.inEta));
-  const eanStats = { pf: 0, heo: 0, ds: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
+  const eanStats = { pf: 0, heo: 0, ds: 0, rx: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
 
   if (!SKIP_EAN) {
-    const [pf, heo, ds, pb, mc, inn, kd, ibs] = await Promise.all([
+    const [pf, heo, ds, rx, pb, mc, inn, kd, ibs] = await Promise.all([
       fetchPalletfly(eanDict, isInitialBaseline),
       fetchHeo(eanDict, isInitialBaseline),
       fetchDsModellismo(eanDict, isInitialBaseline || !hadPriorDsData),
+      fetchReflexshop(eanDict, isInitialBaseline || !hadPriorRxData),
       fetchPokebreak(eanDict, isInitialBaseline || !hadPriorPbData),
       fetchMysteryCollective(eanDict),
       fetchInnelec(eanDict, isInitialBaseline || !hadPriorInData),
@@ -3567,6 +3897,7 @@ async function runSingleMode() {
     eanStats.pf = pf;
     eanStats.heo = heo;
     eanStats.ds = ds;
+    eanStats.rx = rx;
     eanStats.pb = pb;
     eanStats.mc = mc;
     eanStats.inn = inn;
@@ -3682,7 +4013,7 @@ async function main() {
     }
     await refreshRecipients(true);
     await sendTelegramText(
-      `<b>Тест связи успешен</b>\n\nПараллельный сканер Funko (11 потоков + 5 EAN-баз, ${RANGE_START}–${RANGE_END}) подключён.\nВремя: ${escHtml(formatKztTime())}`
+      `<b>Тест связи успешен</b>\n\nПараллельный сканер Funko (11 потоков + 11 EAN-баз, ${RANGE_START}–${RANGE_END}) подключён.\nВремя: ${escHtml(formatKztTime())}`
     );
     return;
   }

@@ -114,15 +114,22 @@ function isTrueLimitedRecord(rec) {
   const lf = String(rec.loyaltyExclusiveFlag || "").trim();
   if (lf && !isRegularStoreOrExclusiveFlag(lf)) return true;
   const hay = `${rec.series || ""} ${rec.name || ""} ${rec.eanName || ""} ${rec.specialFeature || ""}`;
-  return /limited edition|\bsupreme\s+le\b|\belite\s+le\b|\bultra\s+le\b|\bwhsl\s+le\b|\bdtc\s+le\b/i.test(hay);
+  return /limited edition|\b(?:grail|legendary|royalty|mythic|ultimate|supreme|elite|ultra|whsl|dtc)\s+le\b/i.test(hay);
 }
 
 function detectLimitedTier(rec) {
   const hay = `${rec.name || ""} ${rec.eanName || ""} ${rec.series || ""} ${rec.loyaltyExclusiveFlag || ""}`;
-  if (/\bultra\s+le\b|\bultra\b/i.test(hay)) return { label: "Ultra LE", cls: "tier-ultra" };
-  if (/\belite\s+le\b|\belite\b/i.test(hay)) return { label: "Elite LE", cls: "tier-elite" };
-  if (/\bsupreme\s+le\b|\bsupreme\b/i.test(hay)) return { label: "Supreme LE", cls: "tier-supreme" };
-  if (typeof rec.loyaltyExclusivePieceCount === "number" && rec.loyaltyExclusivePieceCount > 0) {
+  const pcs =
+    typeof rec.loyaltyExclusivePieceCount === "number" && rec.loyaltyExclusivePieceCount > 0
+      ? ` · ${Number(rec.loyaltyExclusivePieceCount).toLocaleString("ru-RU")} шт.`
+      : "";
+  if (/\bgrail\s+le\b|\bgrail\b/i.test(hay)) return { label: `Grail LE${pcs}`, cls: "tier-ultra" };
+  if (/\blegendary\s+le\b|\blegendary\b/i.test(hay)) return { label: `Legendary LE${pcs}`, cls: "tier-ultra" };
+  if (/\bmythic\s+le\b|\bmythic\b/i.test(hay)) return { label: `Mythic LE${pcs}`, cls: "tier-ultra" };
+  if (/\bultra\s+le\b|\bultra\b/i.test(hay)) return { label: `Ultra LE${pcs}`, cls: "tier-ultra" };
+  if (/\belite\s+le\b|\belite\b/i.test(hay)) return { label: `Elite LE${pcs}`, cls: "tier-elite" };
+  if (/\bsupreme\s+le\b|\bsupreme\b/i.test(hay)) return { label: `Supreme LE${pcs}`, cls: "tier-supreme" };
+  if (pcs) {
     return { label: `${Number(rec.loyaltyExclusivePieceCount).toLocaleString("ru-RU")} шт.`, cls: "tier-ultra" };
   }
   const lf = String(rec.loyaltyExclusiveFlag || "").trim();
@@ -149,6 +156,7 @@ function normalizeSourceName(src) {
   const s = String(src || "").trim();
   if (!s) return "";
   if (/^dobr/i.test(s)) return "Dobré-Knihy";
+  if (/^reflex/i.test(s)) return "Reflexshop";
   if (/^dsmodellismo/i.test(s)) return "DSModellismo";
   if (/^mystery/i.test(s)) return "MysteryCollective";
   if (/^innelec/i.test(s)) return "Innelec";
@@ -1227,9 +1235,9 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
   const sliceMeta = {
     all: {
       title: `Полная база Funko 404 — ${active404} позиций`,
-      kicker: "FUNKO 404 MONITOR · ПОЛНАЯ БАЗА (10 БАЗ EAN)",
+      kicker: "FUNKO 404 MONITOR · ПОЛНАЯ БАЗА (11 БАЗ EAN)",
       h1: "Полная база Funko 404",
-      deck: `Все скрытые 404-карточки в диапазоне SKU ${rangeStr} с расшифровкой по 10 базам EAN, номерами коробок, лимитками и официальными фото. Нажми на любую позицию, чтобы открыть фото, EAN, ссылки и историю обновлений.`,
+      deck: `Все скрытые 404-карточки в диапазоне SKU ${rangeStr} с расшифровкой по 11 базам EAN, номерами коробок, лимитками и официальными фото. Нажми на любую позицию, чтобы открыть фото, EAN, ссылки и историю обновлений.`,
       numCap: "активных 404 позиций",
       allPill: "Все 404",
       filePrefix: "Funko_Full_DB",
@@ -1239,7 +1247,7 @@ export function buildFullDbHtmlPackage(stateData, options = {}) {
       title: `База Funko 404: С именем — ${active404} позиций`,
       kicker: "FUNKO 404 MONITOR · ВЫБОРКА «С ИМЕНЕМ»",
       h1: "База Funko 404 — С именем",
-      deck: `Только скрытые 404-карточки с раскрытым названием (Funko + 10 баз EAN) в диапазоне SKU ${rangeStr}. Без пустых безымянных карточек — быстрый лёгкий файл.`,
+      deck: `Только скрытые 404-карточки с раскрытым названием (Funko + 11 баз EAN) в диапазоне SKU ${rangeStr}. Без пустых безымянных карточек — быстрый лёгкий файл.`,
       numCap: "404 позиций с именем",
       allPill: "Все с именем",
       filePrefix: "Funko_DB_Named",
@@ -1812,7 +1820,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
     <div class="metrics-strip">
       <div class="metric-item">
         <span class="metric-val ch-val">${namedCount}</span>
-        <span class="metric-lbl">С именем (Funko + 10 баз EAN)</span>
+        <span class="metric-lbl">С именем (Funko + 11 баз EAN)</span>
       </div>
       <div class="metric-item">
         <span class="metric-val gw-val">${photoCount}</span>
@@ -2800,7 +2808,7 @@ table.le-table { width: 100%; border-collapse: collapse; font-size: 13.8px; text
     `<b>${escHtml(sliceMeta.tgTitle)}</b>`,
     `Актуальность: <b>${escHtml(updatedAtStr)}</b>`,
     `Позиций в файле: <b>${active404}</b> (диапазон ${escHtml(rangeStr)}${onlyFilter === "all" ? ` · вышли на сайт: ${wentLiveCount}` : ""})`,
-    `• С именем: <b>${namedCount}</b> (по 10 базам EAN: ${eanDecodedCount}) · С фото: <b>${photoCount}</b>`,
+    `• С именем: <b>${namedCount}</b> (по 11 базам EAN: ${eanDecodedCount}) · С фото: <b>${photoCount}</b>`,
     `• Лимитки (LE): <b>${limitedCount}</b> (${limitedNamedCount} с именем) · С датой ETA: <b>${etaCount}</b>`,
     `• Chase: <b>${chaseCount}</b> · Glow: <b>${glowCount}</b> · Flocked: <b>${flockedCount}</b> · С историей: <b>${withHistoryCount}</b>`,
     "",
