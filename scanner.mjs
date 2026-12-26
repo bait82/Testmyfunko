@@ -853,7 +853,7 @@ export function appendChangeLogEntry(item, ev) {
   }
 }
 
-// ===================== 11 VERIFIED EAN DATABASES (10 SERVER + DOBRÉ-KNIHY SYNC) =====================
+// ===================== 12 VERIFIED EAN DATABASES (11 SERVER + DOBRÉ-KNIHY SYNC) =====================
 function mergeEanDictEntry(eanDict, barcode, patch) {
   const upc = normalizeBarcodeToUpc12(barcode);
   if (!upc) return null;
@@ -885,8 +885,9 @@ export function synthesizeBestEanTitle(entry) {
   const rx = normCleanText(entry.rxTitle || "");
   let ew = normCleanText(entry.ewTitle || "");
   if (ew) ew = ew.replace(/\s+Funko\s+Pop!?\s+Figur$/i, "").trim();
+  const cs = normCleanText(entry.csTitle || "");
 
-  const candidates = [pf, heo, ds, dk, mc, pb, kd, ibs, inn, rx, ew].filter(Boolean);
+  const candidates = [pf, heo, ds, dk, mc, pb, kd, ibs, inn, rx, ew, cs].filter(Boolean);
   const realCandidates = candidates.filter((c) => !isGenericPlaceholderTitle(c));
 
   // Priority 1: If ANY source explicitly has a Limited Edition tier (Ultra LE / Supreme LE / Elite LE / Limited Edition),
@@ -967,6 +968,7 @@ export function applyEanEntryToRecord(rec, entry) {
   if (entry.ewTitle) sources.push("Elbenwald");
   if (entry.kdTitle) sources.push("KnihyDobrovsky");
   if (entry.ibsTitle) sources.push("IBS");
+  if (entry.csTitle) sources.push("Coolshop");
 
   const allFlagText = [
     entry.pfName,
@@ -980,6 +982,7 @@ export function applyEanEntryToRecord(rec, entry) {
     entry.ewTitle,
     entry.kdTitle,
     entry.ibsTitle,
+    entry.csTitle,
     entry.heoDescription,
     entry.ewDescription
   ]
@@ -2143,6 +2146,210 @@ export async function fetchReflexshop(eanDict, isFullBackfill = false) {
 
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, targets.length) }, () => worker()));
   console.log(`[RX] Scanned ${Math.min(idx, targets.length)}/${targets.length} URLs (total B2B=${allUrls.length}), ingested=${ingested}`);
+  return ingested;
+}
+
+// 12. Coolshop (coolshop.co.uk + coolshop.dk) — 2 open sitemap XMLs with exact 5-digit Funko SKU in URL slug (0 product page fetches, ~1.5s, zero Cloudflare!)
+const COOLSHOP_ACRONYMS = new Set([
+  "POP", "HP", "IMG", "SMMOT", "SWMHA", "LOTR", "FNAF", "DBZ", "JJK", "JJK3", "SLVL", "OP", "DS",
+  "ACOTAR", "KPDH", "KPOP", "DH", "HK", "II", "III", "IV", "NBA", "MLB", "NFL", "NHL", "WWE", "DC",
+  "SW", "2PK", "3PK", "4PK", "5PK", "CDU", "NS", "HGS3", "CONMN", "DSM1", "P250", "QS", "BND", "IF", "TYBW", "RB"
+]);
+
+export function formatCoolshopSlugTitle(rawSlug) {
+  let s = String(rawSlug || "").toLowerCase().trim();
+  if (!s) return "";
+
+  let prefix = "Funko POP!";
+  if (/^funko-pop-bitty-pop-|^funko-bitty-pop-/.test(s)) {
+    prefix = "Funko Bitty POP!";
+    s = s.replace(/^funko-(?:pop-)?bitty-pop-/, "");
+  } else if (/^funko-(?:pocket-)?pop-keychain-/.test(s)) {
+    prefix = "Funko POP! Keychain";
+    s = s.replace(/^funko-(?:pocket-)?pop-keychain-/, "");
+  } else if (/^funko-pop-mystery-minis?-/.test(s)) {
+    prefix = "Funko Mystery Minis";
+    s = s.replace(/^funko-pop-mystery-minis?-/, "");
+  } else if (/^funko-pop-premium-/.test(s)) {
+    prefix = "Funko POP! Premium";
+    s = s.replace(/^funko-pop-premium-/, "");
+  } else if (/^funko-pop-deluxe-/.test(s)) {
+    prefix = "Funko POP! Deluxe";
+    s = s.replace(/^funko-pop-deluxe-/, "");
+  } else if (/^funko-pop-nooks-/.test(s)) {
+    prefix = "Funko POP! Nooks";
+    s = s.replace(/^funko-pop-nooks-/, "");
+  } else if (/^funko-pop-moment-/.test(s)) {
+    prefix = "Funko POP! Moment";
+    s = s.replace(/^funko-pop-moment-/, "");
+  } else if (/^funko-pop-rides-/.test(s)) {
+    prefix = "Funko POP! Rides";
+    s = s.replace(/^funko-pop-rides-/, "");
+  } else if (/^funko-pop-super-/.test(s)) {
+    prefix = "Funko POP! Super";
+    s = s.replace(/^funko-pop-super-/, "");
+  } else if (/^funko-pop-jumbo-/.test(s)) {
+    prefix = "Funko POP! Jumbo";
+    s = s.replace(/^funko-pop-jumbo-/, "");
+  } else if (/^funko-pop-plus-/.test(s)) {
+    prefix = "Funko POP! Plus";
+    s = s.replace(/^funko-pop-plus-/, "");
+  } else {
+    s = s.replace(/^funko-pop-/, "");
+  }
+
+  let tokens = s.split("-").filter(Boolean);
+  let isExclusive = false;
+  let packTag = "";
+
+  // Peel leading qualifiers like vinyl / excl / exclusive / 4pk
+  while (tokens.length > 0) {
+    const t = tokens[0];
+    if (t === "vinyl" || t === "pop") {
+      tokens.shift();
+    } else if (t === "excl" || t === "exclusive") {
+      isExclusive = true;
+      tokens.shift();
+    } else if (/^[2-9]pk$/.test(t) && !packTag) {
+      packTag = t.toUpperCase();
+      tokens.shift();
+    } else {
+      break;
+    }
+  }
+
+  // Peel trailing variant suffixes (w-ch / wch / gw / fl / cr / trl / mt / bf / fa)
+  let hasChase = false;
+  let hasGlow = false;
+  let hasFlocked = false;
+  const extraTags = [];
+  let changed = true;
+  while (changed && tokens.length > 1) {
+    changed = false;
+    const last = tokens[tokens.length - 1];
+    const prev = tokens[tokens.length - 2];
+    if (prev === "w" && (last === "ch" || last === "chase")) {
+      hasChase = true;
+      tokens.splice(-2, 2);
+      changed = true;
+    } else if (last === "wch") {
+      hasChase = true;
+      tokens.pop();
+      changed = true;
+    } else if (last === "gw" || last === "glow") {
+      hasGlow = true;
+      tokens.pop();
+      changed = true;
+    } else if (last === "fl" || last === "flocked") {
+      hasFlocked = true;
+      tokens.pop();
+      changed = true;
+    } else if (/^(?:cr|trl|mt|bf|fa)$/.test(last)) {
+      extraTags.unshift(last.toUpperCase());
+      tokens.pop();
+      changed = true;
+    }
+  }
+
+  const formattedWords = tokens.map((tok) => {
+    const up = tok.toUpperCase();
+    if (COOLSHOP_ACRONYMS.has(up) || /^S\d{1,2}$/.test(up) || /^\d+PC$/.test(up)) return up;
+    if (tok === "wsussie") return "w/ Sussie";
+    return tok.charAt(0).toUpperCase() + tok.slice(1);
+  });
+
+  const parts = [prefix];
+  if (packTag) parts.push(packTag);
+  if (isExclusive) parts.push("Exclusive");
+  if (formattedWords.length > 0) parts.push(formattedWords.join(" "));
+  let title = parts.join(" ");
+  if (hasChase) title += " (w/ Chase)";
+  if (hasGlow) title += " (Glow-in-the-Dark)";
+  if (hasFlocked) title += " (Flocked)";
+  for (const tag of extraTags) title += ` (${tag})`;
+  return normCleanText(title);
+}
+
+export function parseCoolshopSitemapUrl(url) {
+  const u = String(url || "").trim();
+  if (!/funko/i.test(u)) return null;
+  const m = u.match(/\/(?:product|produkt)\/([^/]+)-(\d{5,6})\/([0-9A-Z]{6})\/?$/i);
+  if (!m) return null;
+  const slug = m[1];
+  const sku = Number(m[2]);
+  const code = m[3].toUpperCase();
+
+  // Safeguard 1: Require modern Coolshop code starting with '2' (blocks legacy AN.../AM... archive entries)
+  if (!/^2[0-9A-Z]{5}$/.test(code)) return null;
+  // Safeguard 2: Reject piece-count suffixes like "-le-10000" or "-pcs-5000" and enforce realistic Funko SKU bounds
+  if (/(?:^|-)(?:le|pcs|edition)$/i.test(slug)) return null;
+  if (sku < 30000 || sku > 120000) return null;
+
+  const upc = calcUPC(sku);
+  if (!upc) return null;
+  const title = formatCoolshopSlugTitle(slug);
+  if (!title || title.length < 8) return null;
+
+  return { sku, upc, code, patch: { csTitle: title, csUrl: u } };
+}
+
+export async function fetchCoolshop(eanDict) {
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    Accept: "application/xml,text/xml,*/*;q=0.8"
+  };
+
+  // Prefer English coolshop.co.uk; also scan coolshop.dk for any Nordic-only entries
+  const domains = ["https://www.coolshop.co.uk", "https://www.coolshop.dk"];
+  const byUpc = new Map();
+
+  for (const base of domains) {
+    try {
+      const idxRes = await fetchWithTimeout(`${base}/sitemap.xml`, { headers }, 15000);
+      if (!idxRes.ok) {
+        console.warn(`[CS] ${base} sitemap HTTP ${idxRes.status}`);
+        continue;
+      }
+      const idxText = await idxRes.text();
+      const subUrls = idxText.includes("<sitemapindex")
+        ? Array.from(idxText.matchAll(/<loc>([^<]+)<\/loc>/gi)).map((m) => m[1].trim().replace(/&amp;/g, "&"))
+        : [`${base}/sitemap.xml`];
+
+      const xmlList = await Promise.all(
+        subUrls.slice(0, 6).map(async (su) => {
+          try {
+            const r = await fetchWithTimeout(su, { headers }, 20000);
+            if (!r.ok) return "";
+            const buf = Buffer.from(await r.arrayBuffer());
+            return buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b ? zlib.gunzipSync(buf).toString("utf8") : buf.toString("utf8");
+          } catch (_) {
+            return "";
+          }
+        })
+      );
+
+      for (const xml of xmlList) {
+        if (!xml) continue;
+        const locRe = /<loc>([^<]+)<\/loc>/gi;
+        let lm;
+        while ((lm = locRe.exec(xml)) !== null) {
+          const parsed = parseCoolshopSitemapUrl(lm[1]);
+          if (parsed && !byUpc.has(parsed.upc)) {
+            byUpc.set(parsed.upc, parsed.patch);
+          }
+        }
+      }
+    } catch (e) {
+      console.warn(`[CS] ${base} error: ${e.message}`);
+    }
+  }
+
+  let ingested = 0;
+  for (const [upc, patch] of byUpc.entries()) {
+    mergeEanDictEntry(eanDict, upc, patch);
+    ingested++;
+  }
+  console.log(`[CS] Coolshop sitemap parsed: ingested=${ingested} SKU-matched Funko entries`);
   return ingested;
 }
 
@@ -3452,13 +3659,14 @@ async function scanAssignedSkus({
   return { updatedItemsMap, scannedCount, total429s, abortedBy403, stoppedByDeadline };
 }
 
-// ===================== MODE 1: PREPARE + 11 EAN DBs =====================
+// ===================== MODE 1: PREPARE + 12 EAN DBs =====================
 async function runPrepareMode() {
   const { itemsMap, eanDict, hasPriorBaseline } = loadState();
   const isInitialBaseline = !hasPriorBaseline;
   const hadPriorDsData = Array.from(eanDict.values()).some((v) => Boolean(v?.dsTitle));
   const hadPriorDkData = Array.from(eanDict.values()).some((v) => Boolean(v?.dkTitle));
   const hadPriorRxData = Array.from(eanDict.values()).some((v) => Boolean(v?.rxTitle));
+  const hadPriorCsData = Array.from(eanDict.values()).some((v) => Boolean(v?.csTitle));
   const hadPriorPbData = Array.from(eanDict.values()).some((v) => Boolean(v?.pbTitle));
   const hadPriorMcData = Array.from(eanDict.values()).some((v) => Boolean(v?.mcTitle));
   const hadPriorInData = Array.from(eanDict.values()).some((v) => Boolean(v?.inTitle || v?.inEta));
@@ -3474,15 +3682,16 @@ async function runPrepareMode() {
   );
 
   const alertMgr = createLiveAlertManager(isInitialBaseline);
-  const eanStats = { pf: 0, heo: 0, ds: 0, rx: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
+  const eanStats = { pf: 0, heo: 0, ds: 0, rx: 0, cs: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
 
   if (!SKIP_EAN) {
-    console.log(`[PREPARE] Polling 11 EAN databases (Palletfly, Heo, DSModellismo [full=${!hadPriorDsData}], Reflexshop [full=${!hadPriorRxData}], Pokebreak [full=${!hadPriorPbData}], MysteryCollective [single-only], Innelec [full=${!hadPriorInData}], KnihyDobrovsky, IBS) + Dobré-Knihy sync file...`);
-    const [pf, heo, ds, rx, pb, mc, inn, kd, ibs] = await Promise.all([
+    console.log(`[PREPARE] Polling 12 EAN databases (Palletfly, Heo, DSModellismo [full=${!hadPriorDsData}], Reflexshop [full=${!hadPriorRxData}], Coolshop, Pokebreak [full=${!hadPriorPbData}], MysteryCollective [single-only], Innelec [full=${!hadPriorInData}], KnihyDobrovsky, IBS) + Dobré-Knihy sync file...`);
+    const [pf, heo, ds, rx, cs, pb, mc, inn, kd, ibs] = await Promise.all([
       fetchPalletfly(eanDict, isInitialBaseline),
       fetchHeo(eanDict, isInitialBaseline),
       fetchDsModellismo(eanDict, isInitialBaseline || !hadPriorDsData),
       fetchReflexshop(eanDict, isInitialBaseline || !hadPriorRxData),
+      fetchCoolshop(eanDict),
       fetchPokebreak(eanDict, isInitialBaseline || !hadPriorPbData),
       fetchMysteryCollective(eanDict),
       fetchInnelec(eanDict, isInitialBaseline || !hadPriorInData),
@@ -3494,13 +3703,14 @@ async function runPrepareMode() {
     eanStats.heo = heo;
     eanStats.ds = ds;
     eanStats.rx = rx;
+    eanStats.cs = cs;
     eanStats.pb = pb;
     eanStats.mc = mc;
     eanStats.inn = inn;
     eanStats.dk = dk;
     eanStats.kd = kd;
     eanStats.ibs = ibs;
-    console.log(`[PREPARE] Bulk EAN done: PF=${pf}, Heo=${heo}, DS=${ds}, RX=${rx}, PB=${pb}, MC=${mc}, IN=${inn}, DK=${dk}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
+    console.log(`[PREPARE] Bulk EAN done: PF=${pf}, Heo=${heo}, DS=${ds}, RX=${rx}, CS=${cs}, PB=${pb}, MC=${mc}, IN=${inn}, DK=${dk}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
 
     const firstTimeBackfillReveals = [];
     let firstTimeBackfillEtaCount = 0;
@@ -3517,13 +3727,15 @@ async function runPrepareMode() {
         const isFirstDs = !hadPriorDsData && Boolean(entry.dsTitle || entry.dsImageUrl || entry.dsEta);
         const isFirstDk = !hadPriorDkData && Boolean(entry.dkTitle || entry.dkImageUrl || entry.dkEta);
         const isFirstRx = !hadPriorRxData && Boolean(entry.rxTitle);
+        const isFirstCs = !hadPriorCsData && Boolean(entry.csTitle);
         const isFirstPb = !hadPriorPbData && Boolean(entry.pbTitle || entry.pbImageUrl);
         const isFirstMc = !hadPriorMcData && Boolean(entry.mcTitle || entry.mcImageUrl || entry.mcEta);
         const isFirstIn = !hadPriorInData && Boolean(entry.inTitle || entry.inImageUrl || entry.inEta);
-        if (isFirstDs || isFirstDk || isFirstRx || isFirstPb || isFirstMc || isFirstIn) {
+        if (isFirstDs || isFirstDk || isFirstRx || isFirstCs || isFirstPb || isFirstMc || isFirstIn) {
           if (isFirstDs) backfillLabels.add("DSModellismo.it");
           if (isFirstDk) backfillLabels.add("Dobré-Knihy.cz");
           if (isFirstRx) backfillLabels.add("Reflexshop.hu");
+          if (isFirstCs) backfillLabels.add("Coolshop");
           if (isFirstPb) backfillLabels.add("Pokebreak.eu");
           if (isFirstMc) backfillLabels.add("MysteryCollective.com");
           if (isFirstIn) backfillLabels.add("Innelec.com");
@@ -3879,14 +4091,15 @@ async function runSingleMode() {
   const hadPriorRxData = Array.from(eanDict.values()).some((v) => Boolean(v?.rxTitle));
   const hadPriorPbData = Array.from(eanDict.values()).some((v) => Boolean(v?.pbTitle));
   const hadPriorInData = Array.from(eanDict.values()).some((v) => Boolean(v?.inTitle || v?.inEta));
-  const eanStats = { pf: 0, heo: 0, ds: 0, rx: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
+  const eanStats = { pf: 0, heo: 0, ds: 0, rx: 0, cs: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
 
   if (!SKIP_EAN) {
-    const [pf, heo, ds, rx, pb, mc, inn, kd, ibs] = await Promise.all([
+    const [pf, heo, ds, rx, cs, pb, mc, inn, kd, ibs] = await Promise.all([
       fetchPalletfly(eanDict, isInitialBaseline),
       fetchHeo(eanDict, isInitialBaseline),
       fetchDsModellismo(eanDict, isInitialBaseline || !hadPriorDsData),
       fetchReflexshop(eanDict, isInitialBaseline || !hadPriorRxData),
+      fetchCoolshop(eanDict),
       fetchPokebreak(eanDict, isInitialBaseline || !hadPriorPbData),
       fetchMysteryCollective(eanDict),
       fetchInnelec(eanDict, isInitialBaseline || !hadPriorInData),
@@ -3898,6 +4111,7 @@ async function runSingleMode() {
     eanStats.heo = heo;
     eanStats.ds = ds;
     eanStats.rx = rx;
+    eanStats.cs = cs;
     eanStats.pb = pb;
     eanStats.mc = mc;
     eanStats.inn = inn;
@@ -4013,7 +4227,7 @@ async function main() {
     }
     await refreshRecipients(true);
     await sendTelegramText(
-      `<b>Тест связи успешен</b>\n\nПараллельный сканер Funko (11 потоков + 11 EAN-баз, ${RANGE_START}–${RANGE_END}) подключён.\nВремя: ${escHtml(formatKztTime())}`
+      `<b>Тест связи успешен</b>\n\nПараллельный сканер Funko (11 потоков + 12 EAN-баз, ${RANGE_START}–${RANGE_END}) подключён.\nВремя: ${escHtml(formatKztTime())}`
     );
     return;
   }
