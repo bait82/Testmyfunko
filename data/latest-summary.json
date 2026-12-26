@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2026-12-26T19:03:28.839Z",
-  "finishedAtKzt": "27.12.2026 00:03 KZT",
+  "finishedAt": "2026-12-26T20:03:16.728Z",
+  "finishedAtKzt": "27.12.2026 01:03 KZT",
   "durationMin": 32,
   "parallelShardsCompleted": 14,
   "isInitialBaseline": false,
@@ -9,7 +9,7 @@
     105000
   ],
   "scannedFunkoSkus": 11176,
-  "scannedEuSkus": 1315,
+  "scannedEuSkus": 1309,
   "total429s": 0,
   "abortedBy403": false,
   "stoppedByDeadline": false,
@@ -21,7 +21,7 @@
     "cs": 190,
     "pb": 136,
     "mc": 1347,
-    "inn": 655,
+    "inn": 662,
     "dk": 552,
     "ew": 48,
     "kd": 3,
