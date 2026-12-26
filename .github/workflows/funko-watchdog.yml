@@ -2,7 +2,7 @@ name: Funko Scanner Watchdog (Missed Run & Failure Alert)
 
 on:
   schedule:
-    # Runs at :52 of every hour (~22 min after expected :30 triggers from cron-job.org)
+    # Runs at :52 of every hour (~21 min after expected :31 triggers from cron-job.org)
     - cron: "52 * * * *"
   workflow_dispatch:
 
@@ -39,12 +39,10 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-          # Exact UTC start hours (:30) observed from cron-job.org schedule:
-          # 00:30, 02:30, 04:30, 05:30, 06:30, 07:30, 10:30, 12:30, 14:30, 16:30, 18:30, 20:30, 22:30 UTC
-          # (KZT = UTC+5 -> 05:30, 07:30, 09:30, 10:30, 11:30, 12:30, 15:30, 17:30, 19:30, 21:30, 23:30, 01:30, 03:30 KZT)
-          EXPECTED_START_HOURS_UTC: "0,2,4,5,6,7,10,12,14,16,18,20,22"
-          EXPECTED_START_MINUTE: "30"
-          MAX_SILENCE_HOURS: "4.5"
+          # cron-job.org starts the scanner every hour at :31
+          EXPECTED_START_HOURS_UTC: "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23"
+          EXPECTED_START_MINUTE: "31"
+          MAX_SILENCE_HOURS: "2.5"
         run: |
           node - <<'EOF'
           import fs from "node:fs";

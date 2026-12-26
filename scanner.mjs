@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 import dns from "node:dns";
 import net from "node:net";
+import { checkPromotions } from "./promos.mjs";
 
 // Fix Node 22 + GitHub Actions Azure IPv6 blackhole on api.telegram.org
 dns.setDefaultResultOrder("ipv4first");
@@ -59,6 +60,7 @@ const DATA_DIR = path.resolve(process.env.DATA_DIR || "data");
 const STATE_FILE_GZ = path.join(DATA_DIR, "state.json.gz");
 const SUMMARY_FILE = path.join(DATA_DIR, "latest-summary.json");
 const HISTORY_FILE = path.join(DATA_DIR, "history.json");
+const PROMO_FILE = path.join(DATA_DIR, "promo-state.json");
 const EXTENSION_IMPORT_FILE = path.join(DATA_DIR, "import-from-extension.json");
 const DOBRE_KNIHY_FILE = path.join(DATA_DIR, "dobre-knihy-ean.json");
 
@@ -3984,6 +3986,30 @@ async function runEuShard(base, shardSpec) {
   console.log(`[EU SHARD ${SHARD_ID}] Finished: ${res.scannedCount}/${shardSpec.skus.length}, alerts=${alertMgr.alertsMap.size}, 429s=${res.total429s}`);
 }
 
+// ===================== PROMOTIONS (US + EUROPE) =====================
+function startPromoCheck(itemsMap) {
+  let prev = null;
+  try {
+    if (fs.existsSync(PROMO_FILE)) prev = JSON.parse(fs.readFileSync(PROMO_FILE, "utf8"));
+  } catch (e) {
+    console.warn("[PROMO] Could not read promo-state.json:", e.message);
+  }
+  const nowMs = Date.now();
+  const upcomingDrops = Array.from(itemsMap.values())
+    .filter((r) => isDb404Kind(r.kind) && r.eu?.dropAt && !r.eu.released && Date.parse(r.eu.dropAt) > nowMs && Date.parse(r.eu.dropAt) < nowMs + 60 * 24 * 3600 * 1000)
+    .map((r) => ({ sku: r.sku, at: r.eu.dropAt, price: r.eu.price, title: r.eanName || r.name || r.series }))
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.sku - b.sku);
+
+  return checkPromotions({
+    prev,
+    upcomingDrops,
+    fetchPage: async (url, redirect) => {
+      const r = await fetchWithTimeout(url, { redirect, headers: { Accept: "text/html,application/xml", "Accept-Language": "en-GB,en;q=0.9" } }, 25000);
+      return { status: r.status, body: redirect === "manual" ? "" : await r.text() };
+    }
+  });
+}
+
 // ===================== MODE 1: PREPARE + 12 EAN DBs =====================
 async function runPrepareMode() {
   const { itemsMap, eanDict, hasPriorBaseline } = loadState();
@@ -4008,6 +4034,7 @@ async function runPrepareMode() {
 
   const alertMgr = createLiveAlertManager(isInitialBaseline);
   const eanStats = { pf: 0, heo: 0, ds: 0, rx: 0, cs: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
+  const promoCheck = startPromoCheck(itemsMap); // runs alongside the EAN databases
 
   if (!SKIP_EAN) {
     console.log(`[PREPARE] Polling 12 EAN databases (Palletfly, Heo, DSModellismo [full=${!hadPriorDsData}], Reflexshop [full=${!hadPriorRxData}], Coolshop, Pokebreak [full=${!hadPriorPbData}], MysteryCollective [single-only], Innelec [full=${!hadPriorInData}], KnihyDobrovsky, IBS) + Dobré-Knihy sync file...`);
@@ -4112,6 +4139,16 @@ async function runPrepareMode() {
   const euHot = Array.from(itemsMap.values()).filter((r) => r.sku >= RANGE_START && r.sku <= RANGE_END && isEuHotRecord(r));
   const euBaselineReady = euHot.length > 0 && euHot.filter((r) => r.eu).length / euHot.length >= 0.9;
 
+  const promo = await promoCheck;
+  if (TG_BOT_TOKEN && activeRecipients.size > 0) {
+    try {
+      for (const msg of promo.messages) await sendTelegramText(msg, true);
+      for (const msg of promo.adminMessages) await sendTelegramText(msg, true, { adminOnly: true });
+    } catch (e) {
+      console.error("[PROMO] Telegram send failed:", e?.message || e);
+    }
+  }
+
   await alertMgr.drain();
 
   const dictObj = {};
@@ -4122,6 +4159,7 @@ async function runPrepareMode() {
     startedAtIso: new Date(RUN_STARTED_AT).toISOString(),
     hasPriorBaseline,
     euBaselineReady,
+    promoState: promo.state,
     items: Array.from(itemsMap.values()).map(compactItemForSave),
     eanDict: dictObj,
     sitemapSkus: Array.from(sitemapSet),
@@ -4371,6 +4409,7 @@ async function runMergeMode() {
   if (!DRY_RUN) {
     saveState(itemsMap, eanDict, summaryObj);
     saveHistoryEvents(prevHistoryEvents, isInitialBaseline ? [] : allNewHistory);
+    if (base.promoState) fs.writeFileSync(PROMO_FILE, JSON.stringify(base.promoState, null, 1));
   }
 
   if (!TG_BOT_TOKEN || activeRecipients.size === 0) return;
