@@ -881,7 +881,7 @@ function mergeEanDictEntry(eanDict, barcode, patch) {
 function isGenericPlaceholderTitle(s) {
   const v = normCleanText(s);
   if (!v) return true;
-  return /\bFunko\s+POP!?\s*\d+\b|\bImg\s+Pop\s+\d+\b|\bPOP!?\s*\d+\b|\bCHAR\s*\d+\b|\bTBD\b/i.test(v);
+  return /\bFunko\s+POP!?\s*\d+\b|\bImg\s+Pop\s+\d+\b|\bPOP!?\s*\d+\b|\bCHAR\s*\d+\b|\bTBD\b|\bPop\s+Figur\s*\d+\b|\s-$/i.test(v);
 }
 
 export function synthesizeBestEanTitle(entry) {
@@ -1064,7 +1064,7 @@ export function applyEanEntryToRecord(rec, entry) {
     const summary = `Раскрыто имя по EAN (${sources.join(", ")}): «${bestName}»`;
     notes.push(summary);
     changes.push({ field: "Имя (EAN)", before: "скрыто на Funko", after: bestName, summary });
-  } else if (!rec.seededFromHtml && prevEanName && bestName && prevEanName !== bestName && !normCleanText(rec.name)) {
+  } else if (!rec.seededFromHtml && prevEanName && bestName && prevEanName !== bestName && !normCleanText(rec.name) && !isGenericPlaceholderTitle(bestName)) {
     const summary = `Уточнено имя по EAN: «${bestName}»`;
     notes.push(summary);
     changes.push({ field: "Имя (EAN)", before: prevEanName, after: bestName, summary });
@@ -1614,7 +1614,7 @@ export function parsePokebreakCatalogHtml(html) {
 
 async function fetchPokebreak(eanDict) {
   let ingested = 0;
-  for (const [section, maxPages] of [["predobjednavky", 15], ["funko", 80], ["funko-figurky-2", 25]]) {
+  for (const [section, maxPages] of [["predobjednavky", 15], ["funko", 80], ["funko-figurky-2", 60]]) {
     const items = await readCatalogPages({
       label: `Pokebreak ${section}`,
       urlOf: (p) => `https://www.pokebreak.eu/${section}/${p === 1 ? "" : `strana-${p}/`}?order=-date`,
