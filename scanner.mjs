@@ -1088,9 +1088,68 @@ export function applyEanEntryToRecord(rec, entry) {
   return { changed: notes.length > 0, notes, changes, newImages };
 }
 
+// ===================== FULL CATALOG READER =====================
+/** Reads a shop catalog page by page to its end: stops when there is nothing new left, or when the shop asks to slow down. */
+export async function readCatalogPages({ label, urlOf, parse, maxPages, headers = {}, concurrency = 3, pauseMs = 400 }) {
+  const byUpc = new Map();
+  let pages = 0;
+  let reason = "page limit";
+  let batchesWithoutNew = 0;
+  for (let first = 1; first <= maxPages; first += concurrency) {
+    if (Date.now() >= DEADLINE_MS) {
+      reason = "deadline";
+      break;
+    }
+    let blocked = 0;
+    let failed = 0;
+    let withContent = 0;
+    let fresh = 0;
+    const nums = Array.from({ length: Math.min(concurrency, maxPages - first + 1) }, (_, i) => first + i);
+    const results = await Promise.all(
+      nums.map(async (p) => {
+        try {
+          const r = await fetchWithTimeout(urlOf(p), { headers }, 20000);
+          if (r.status === 403 || r.status === 429) blocked = r.status;
+          if (!r.ok) {
+            if (r.status >= 500) failed++;
+            return [];
+          }
+          pages++;
+          const text = await r.text();
+          if (text.trim().length > 2) withContent++; // "[]" = past the last page
+          const items = parse(text);
+          if (items === null) blocked = 403; // a challenge page instead of the catalog
+          return items || [];
+        } catch (_) {
+          failed++;
+          return [];
+        }
+      })
+    );
+    for (const { upc, patch } of results.flat()) {
+      if (byUpc.has(upc)) continue;
+      byUpc.set(upc, patch);
+      fresh++;
+    }
+    if (blocked) {
+      reason = `HTTP ${blocked}`;
+      break;
+    }
+    // Past the last page some shops repeat it, so two batches in a row without anything new also mean the end
+    batchesWithoutNew = fresh === 0 && failed === 0 ? batchesWithoutNew + 1 : 0;
+    if ((withContent === 0 && failed === 0) || batchesWithoutNew >= 2) {
+      reason = "end";
+      break;
+    }
+    await sleep(pauseMs);
+  }
+  console.log(`[CATALOG] ${label}: pages=${pages}, Funko items=${byUpc.size}, stopped by: ${reason}`);
+  return byUpc;
+}
+
 // 1. Palletfly
-async function fetchPalletfly(eanDict, isInitial) {
-  const maxPages = isInitial ? 25 : 6;
+async function fetchPalletfly(eanDict) {
+  const maxPages = 40;
   const baseUrl =
     "https://api.palletfly.com/filter_product_listings?wholesale=true&brands=FUNKO&page_size=200&showOutOfStock=true&catalog=wholesale&order_by=-id&format=json";
   let ingested = 0;
@@ -1132,15 +1191,18 @@ async function fetchPalletfly(eanDict, isInitial) {
 }
 
 // 2. Heo
-async function fetchHeo(eanDict, isInitial) {
+async function fetchHeo(eanDict) {
   const queries = [
     { searchParams: "Me57_FCoS", limit: 1200 },
     { searchParams: "Me57_FPrO", limit: 250 },
-    { searchParams: "Me57_O6", limit: isInitial ? 800 : 400 }
-  ];
+    { searchParams: "Me57_O6", limit: 800 }
+  ].flatMap((q) => [0, 1, 2, 3].map((n) => ({ ...q, offset: n * q.limit })));
   let ingested = 0;
+  const finished = new Set(); // queries read to the end
+  const firstArticle = new Map();
 
   for (const q of queries) {
+    if (finished.has(q.searchParams)) continue;
     try {
       const r = await fetchWithTimeout(
         "https://www.heo.com/api/articles",
@@ -1149,7 +1211,7 @@ async function fetchHeo(eanDict, isInitial) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             language: "en",
-            offset: 0,
+            offset: q.offset,
             limit: q.limit,
             overview: false,
             searchParams: q.searchParams
@@ -1160,6 +1222,10 @@ async function fetchHeo(eanDict, isInitial) {
       if (!r.ok) continue;
       const j = await r.json();
       const arts = Array.isArray(j?.articles) ? j.articles : [];
+      const head = JSON.stringify(arts[0]?.articleNumber ?? arts[0] ?? null);
+      if (arts.length < q.limit || firstArticle.get(q.searchParams) === head) finished.add(q.searchParams);
+      if (q.offset > 0 && firstArticle.get(q.searchParams) === head) continue; // offset is ignored — same page again
+      if (q.offset === 0) firstArticle.set(q.searchParams, head);
       for (const art of arts) {
         const fkCode = String(art.articleNumber || art.articleNumbers?.[0] || art.baseNumber || "").trim();
         const info = Array.isArray(art.information) ? art.information[0] || {} : {};
@@ -1212,9 +1278,8 @@ async function fetchElbenwaldPrefixes(eanDict, itemsMap, targetSkusSet = null, m
     if (targetSkusSet && !targetSkusSet.has(r.sku)) continue;
     if (!isDb404Kind(r.kind) || r.kind === "went_live") continue;
     if (normCleanText(r.name) || r.eanDecoded) continue;
-    if (r.kind !== "404_extra_data" && !r.isLimited) continue;
     const upc = r.upc || calcUPC(r.sku);
-    if (upc && upc.length >= 10) prefixes.add(upc.slice(0, 10));
+    if (upc && upc.length >= 10) prefixes.add(upc.slice(0, 9));
   }
 
   const list = Array.from(prefixes).slice(0, maxPrefixes);
@@ -1237,6 +1302,7 @@ async function fetchElbenwaldPrefixes(eanDict, itemsMap, targetSkusSet = null, m
       if (!r.ok) continue;
       const j = await r.json();
       const prods = j?.resources?.results?.products || [];
+      if (prods.length >= 10 && pref.length === 9) for (let d = 0; d <= 9; d++) list.push(`${pref}${d}`);
       for (const p of prods) {
         const handle = p.handle || (p.url ? p.url.split("/products/")[1]?.split("?")[0] : "");
         if (!handle || seenHandles.has(handle)) continue;
@@ -1322,7 +1388,7 @@ async function fetchKnihyDobrovsky(eanDict) {
       for (const slug of links) {
         if (slug.includes("poskozene") || slug.includes("?") || seenSlugs.has(slug)) continue;
         seenSlugs.add(slug);
-        if (seenSlugs.size >= 16) break;
+        if (seenSlugs.size >= 60) break;
       }
     } catch (_) {}
   }
@@ -1349,10 +1415,10 @@ async function fetchIbsAlgolia(eanDict) {
     if (!apiKey) return 0;
 
     const queries = [
-      { query: "08896989", limit: 100 },
-      { query: "08896988", limit: 100 },
-      { query: "0199014", limit: 50 },
-      { query: "Funko Pop Vinyl", limit: 100 }
+      { query: "08896989", limit: 1000 },
+      { query: "08896988", limit: 1000 },
+      { query: "0199014", limit: 1000 },
+      { query: "Funko Pop Vinyl", limit: 1000 }
     ];
     const r = await fetchWithTimeout(
       `https://fbvfk8aigy-dsn.algolia.net/1/indexes/*/queries?x-algolia-api-key=${encodeURIComponent(
@@ -1458,54 +1524,29 @@ export function parseDsModellismoProduct(p) {
   };
 }
 
-async function fetchDsModellismo(eanDict, isFullBackfill = false) {
+async function fetchDsModellismo(eanDict) {
+  const base = "https://www.dsmodellismo.it/wp-json/wc/store/v1/products?per_page=100&orderby=date&order=desc";
+  const parse = (text) => {
+    let rows = [];
+    try {
+      rows = JSON.parse(text);
+    } catch (_) {}
+    return (Array.isArray(rows) ? rows : []).map(parseDsModellismoProduct).filter(Boolean);
+  };
+  const headers = { Accept: "application/json", "Accept-Language": "it-IT,it;q=0.9,en;q=0.8" };
   let ingested = 0;
-  const pageUrls = [];
-
-  // Preorders in Funko Pop (cat 439, ~2531 items total): full backfill scans all ~28 pages; regular runs scan newest 600 preorders + 200 latest additions
-  const preorderPages = isFullBackfill ? 28 : 6;
-  for (let p = 1; p <= preorderPages; p++) {
-    pageUrls.push(
-      `https://www.dsmodellismo.it/wp-json/wc/store/v1/products?category=439&stock_status=onbackorder&per_page=100&orderby=date&order=desc&page=${p}`
-    );
+  // Preorders first, then the whole Funko Pop category, then Special / Bitty Pop / Altri Funko
+  for (const [label, query, maxPages] of [
+    ["DSModellismo preorders", "&category=439&stock_status=onbackorder", 45],
+    ["DSModellismo Funko Pop", "&category=439", 60],
+    ["DSModellismo Special", "&category=522", 10],
+    ["DSModellismo Bitty", "&category=454", 10],
+    ["DSModellismo others", "&category=476", 10]
+  ]) {
+    const items = await readCatalogPages({ label, urlOf: (p) => `${base}${query}&page=${p}`, parse, maxPages, headers });
+    for (const [upc, patch] of items) mergeEanDictEntry(eanDict, upc, patch);
+    ingested += items.size;
   }
-  for (let p = 1; p <= 2; p++) {
-    pageUrls.push(`https://www.dsmodellismo.it/wp-json/wc/store/v1/products?category=439&per_page=100&orderby=date&order=desc&page=${p}`);
-  }
-  const extraCats = [522, 454, 476]; // Special, Bitty Pop, Altri Funko
-  for (const cat of extraCats) {
-    for (let p = 1; p <= (isFullBackfill ? 2 : 1); p++) {
-      pageUrls.push(`https://www.dsmodellismo.it/wp-json/wc/store/v1/products?category=${cat}&per_page=100&orderby=date&order=desc&page=${p}`);
-    }
-  }
-
-  // Polite concurrency of 4 requests at a time
-  const CONCURRENCY = 4;
-  for (let i = 0; i < pageUrls.length; i += CONCURRENCY) {
-    const batch = pageUrls.slice(i, i + CONCURRENCY);
-    await Promise.all(
-      batch.map(async (url) => {
-        try {
-          const r = await fetchWithTimeout(
-            url,
-            { headers: { Accept: "application/json", "Accept-Language": "it-IT,it;q=0.9,en;q=0.8" } },
-            20000
-          );
-          if (!r.ok) return;
-          const rows = await r.json().catch(() => []);
-          if (!Array.isArray(rows) || rows.length === 0) return;
-          for (const prod of rows) {
-            const parsed = parseDsModellismoProduct(prod);
-            if (!parsed) continue;
-            mergeEanDictEntry(eanDict, parsed.upc, parsed.patch);
-            ingested++;
-          }
-        } catch (_) {}
-      })
-    );
-    if (i + CONCURRENCY < pageUrls.length) await sleep(150);
-  }
-
   return ingested;
 }
 
@@ -1571,38 +1612,18 @@ export function parsePokebreakCatalogHtml(html) {
   return results;
 }
 
-async function fetchPokebreak(eanDict, isFullBackfill = false) {
+async function fetchPokebreak(eanDict) {
   let ingested = 0;
-  const urls = [];
-  const mainPages = isFullBackfill ? 45 : 10;
-  for (let p = 1; p <= mainPages; p++) {
-    urls.push(p === 1 ? "https://www.pokebreak.eu/funko/?order=-date" : `https://www.pokebreak.eu/funko/strana-${p}/?order=-date`);
-  }
-  const prePages = isFullBackfill ? 6 : 2;
-  for (let p = 1; p <= prePages; p++) {
-    urls.push(p === 1 ? "https://www.pokebreak.eu/predobjednavky/?order=-date" : `https://www.pokebreak.eu/predobjednavky/strana-${p}/?order=-date`);
-  }
-  const figPages = isFullBackfill ? 10 : 2;
-  for (let p = 1; p <= figPages; p++) {
-    urls.push(p === 1 ? "https://www.pokebreak.eu/funko-figurky-2/?order=-date" : `https://www.pokebreak.eu/funko-figurky-2/strana-${p}/?order=-date`);
-  }
-
-  const CONCURRENCY = 4;
-  for (let i = 0; i < urls.length; i += CONCURRENCY) {
-    await Promise.all(
-      urls.slice(i, i + CONCURRENCY).map(async (u) => {
-        try {
-          const r = await fetchWithTimeout(u, { headers: { "Accept-Language": "cs-CZ,cs;q=0.9,en;q=0.8" } }, 15000);
-          if (!r.ok) return;
-          const html = await r.text();
-          for (const item of parsePokebreakCatalogHtml(html)) {
-            mergeEanDictEntry(eanDict, item.upc, item.patch);
-            ingested++;
-          }
-        } catch (_) {}
-      })
-    );
-    if (i + CONCURRENCY < urls.length) await sleep(120);
+  for (const [section, maxPages] of [["predobjednavky", 15], ["funko", 80], ["funko-figurky-2", 25]]) {
+    const items = await readCatalogPages({
+      label: `Pokebreak ${section}`,
+      urlOf: (p) => `https://www.pokebreak.eu/${section}/${p === 1 ? "" : `strana-${p}/`}?order=-date`,
+      parse: parsePokebreakCatalogHtml,
+      maxPages,
+      headers: { "Accept-Language": "cs-CZ,cs;q=0.9,en;q=0.8" }
+    });
+    for (const [upc, patch] of items) mergeEanDictEntry(eanDict, upc, patch);
+    ingested += items.size;
   }
   return ingested;
 }
@@ -1705,7 +1726,7 @@ export function parseMysteryCollectiveProducts(products) {
 
 async function fetchMysteryCollective(eanDict) {
   const allProducts = [];
-  const MAX_PAGES = 12;
+  const MAX_PAGES = 30;
   for (let page = 1; page <= MAX_PAGES; page++) {
     try {
       const url = `https://mysterycollective.com/collections/funko/products.json?limit=250&page=${page}`;
@@ -1910,38 +1931,16 @@ export function parseInnelecListingHtml(html) {
   return results;
 }
 
-async function fetchInnelec(eanDict, isFullBackfill = false) {
-  const maxPages = isFullBackfill ? 13 : 7;
-  const allParsed = [];
-  const CONCURRENCY = 3;
-  for (let page = 1; page <= maxPages; page += CONCURRENCY) {
-    const batch = [];
-    for (let p = page; p < page + CONCURRENCY && p <= maxPages; p++) batch.push(p);
-    let hitError = false;
-    const batchRes = await Promise.all(
-      batch.map(async (p) => {
-        try {
-          const url = `https://www.innelec.com/fr_FR/marque/funko-uk-ltd?limit=120&sorting%5Brelease%5D=desc&page=${p}`;
-          const r = await fetchWithTimeout(url, { headers: { "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8" } }, 15000);
-          if (!r.ok) {
-            if (r.status === 403 || r.status === 429) hitError = true;
-            return [];
-          }
-          const html = await r.text();
-          if (/just a moment\.\.\.|cf-browser-verification|challenge-platform/i.test(html.slice(0, 5000))) {
-            hitError = true;
-            return [];
-          }
-          return parseInnelecListingHtml(html);
-        } catch (_) {
-          return [];
-        }
-      })
-    );
-    for (const items of batchRes) allParsed.push(...items);
-    if (hitError) break;
-    if (page + CONCURRENCY <= maxPages) await sleep(150);
-  }
+async function fetchInnelec(eanDict) {
+  const catalog = await readCatalogPages({
+    label: "Innelec",
+    urlOf: (p) => `https://www.innelec.com/fr_FR/marque/funko-uk-ltd?limit=120&sorting%5Brelease%5D=desc&page=${p}`,
+    parse: (html) =>
+      /just a moment\.\.\.|cf-browser-verification|challenge-platform/i.test(html.slice(0, 5000)) ? null : parseInnelecListingHtml(html),
+    maxPages: 40,
+    headers: { "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8" }
+  });
+  const allParsed = Array.from(catalog, ([upc, patch]) => ({ upc, patch }));
 
   // Filter out repeated placeholder images across fetched pages
   const imgFreq = new Map();
@@ -2071,7 +2070,7 @@ export function parseReflexshopProductHtml(html, url) {
   return { upc, patch };
 }
 
-export async function fetchReflexshop(eanDict, isFullBackfill = false) {
+export async function fetchReflexshop(eanDict) {
   const SITEMAP_GZ_URL = "https://reflexshop.hu/sitemap-reflexshop_hu-1.xml.gz";
   const headers = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -2109,24 +2108,20 @@ export async function fetchReflexshop(eanDict, isFullBackfill = false) {
   }
   if (allUrls.length === 0) return 0;
 
-  const knownRxUrls = new Set();
+  const readRxUrls = new Set(); // already read and the name is final
   for (const v of eanDict.values()) {
-    if (v?.rxUrl) knownRxUrls.add(v.rxUrl);
+    if (v?.rxUrl && !isGenericPlaceholderTitle(v.rxTitle)) readRxUrls.add(v.rxUrl);
   }
 
   // Reverse so newest URLs appended to sitemap are prioritized first
-  const newestFirst = allUrls.slice().reverse();
-  const maxUrls = isFullBackfill ? 1000 : 120;
-  const targets = isFullBackfill
-    ? newestFirst.slice(0, maxUrls)
-    : newestFirst.filter((u) => !knownRxUrls.has(u)).slice(0, maxUrls);
+  const targets = allUrls.slice().reverse().filter((u) => !readRxUrls.has(u)).slice(0, 1000);
 
   if (targets.length === 0) {
     console.log(`[RX] Sitemap checked (${allUrls.length} B2B URLs): 0 new URLs`);
     return 0;
   }
 
-  const CONCURRENCY = 6;
+  const CONCURRENCY = 3;
   let idx = 0;
   let ingested = 0;
   let consecutiveBlocks = 0;
@@ -2158,7 +2153,7 @@ export async function fetchReflexshop(eanDict, isFullBackfill = false) {
           ingested++;
         }
       } catch (_) {}
-      await sleep(80);
+      await sleep(300);
     }
   }
 
@@ -2334,7 +2329,7 @@ export async function fetchCoolshop(eanDict) {
         : [`${base}/sitemap.xml`];
 
       const xmlList = await Promise.all(
-        subUrls.slice(0, 6).map(async (su) => {
+        subUrls.slice(0, 15).map(async (su) => {
           try {
             const r = await fetchWithTimeout(su, { headers }, 20000);
             if (!r.ok) return "";
@@ -3759,28 +3754,36 @@ async function runPrepareMode() {
 }
 
 // ===================== THREAD 20: RETAILERS (12 EAN DBs, NO FUNKO REQUESTS) =====================
-async function pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, onBulkDone }) {
-  const hadPriorDsData = Array.from(eanDict.values()).some((v) => Boolean(v?.dsTitle));
-  const hadPriorDkData = Array.from(eanDict.values()).some((v) => Boolean(v?.dkTitle));
-  const hadPriorRxData = Array.from(eanDict.values()).some((v) => Boolean(v?.rxTitle));
-  const hadPriorCsData = Array.from(eanDict.values()).some((v) => Boolean(v?.csTitle));
-  const hadPriorPbData = Array.from(eanDict.values()).some((v) => Boolean(v?.pbTitle));
-  const hadPriorMcData = Array.from(eanDict.values()).some((v) => Boolean(v?.mcTitle));
-  const hadPriorInData = Array.from(eanDict.values()).some((v) => Boolean(v?.inTitle || v?.inEta));
+const RETAILER_DIGEST_FROM = 40; // more updates than this in one run go out as a single message
 
+export function formatRetailerDigest(updates) {
+  const named = updates.filter(({ res }) => res.changes.some((c) => c.field === "Имя (EAN)")).sort((a, b) => b.r.sku - a.r.sku);
+  const shown = named.slice(0, 30);
+  return [
+    "<b>МАГАЗИНЫ: МНОГО НОВЫХ ДАННЫХ СРАЗУ</b>",
+    `Имена: <b>${named.length}</b> · Даты и фото: <b>${updates.length - named.length}</b>`,
+    "",
+    ...shown.map(({ r }) => `• <code>${r.sku}</code> <b>${escHtml(String(r.eanName || "").slice(0, 80))}</b>`),
+    named.length > shown.length ? `<i>... и ещё ${named.length - shown.length} шт.</i>` : "",
+    "",
+    "<i>Полный список — в /day после завершения прохода.</i>"
+  ].join("\n");
+}
+
+async function pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, onBulkDone }) {
   const eanStats = { pf: 0, heo: 0, ds: 0, rx: 0, cs: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
 
   if (!SKIP_EAN) {
-    console.log(`[RETAILERS] Polling 12 EAN databases (Palletfly, Heo, DSModellismo [full=${!hadPriorDsData}], Reflexshop [full=${!hadPriorRxData}], Coolshop, Pokebreak [full=${!hadPriorPbData}], MysteryCollective [single-only], Innelec [full=${!hadPriorInData}], KnihyDobrovsky, IBS) + Dobré-Knihy sync file...`);
+    console.log(`[RETAILERS] Reading full catalogs of 12 EAN databases...`);
     const [pf, heo, ds, rx, cs, pb, mc, inn, kd, ibs] = await Promise.all([
-      fetchPalletfly(eanDict, isInitialBaseline),
-      fetchHeo(eanDict, isInitialBaseline),
-      fetchDsModellismo(eanDict, isInitialBaseline || !hadPriorDsData),
-      fetchReflexshop(eanDict, isInitialBaseline || !hadPriorRxData),
+      fetchPalletfly(eanDict),
+      fetchHeo(eanDict),
+      fetchDsModellismo(eanDict),
+      fetchReflexshop(eanDict),
       fetchCoolshop(eanDict),
-      fetchPokebreak(eanDict, isInitialBaseline || !hadPriorPbData),
+      fetchPokebreak(eanDict),
       fetchMysteryCollective(eanDict),
-      fetchInnelec(eanDict, isInitialBaseline || !hadPriorInData),
+      fetchInnelec(eanDict),
       fetchKnihyDobrovsky(eanDict),
       fetchIbsAlgolia(eanDict)
     ]);
@@ -3798,67 +3801,22 @@ async function pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, o
     eanStats.ibs = ibs;
     console.log(`[RETAILERS] Bulk EAN done: PF=${pf}, Heo=${heo}, DS=${ds}, RX=${rx}, CS=${cs}, PB=${pb}, MC=${mc}, IN=${inn}, DK=${dk}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
 
-    const firstTimeBackfillReveals = [];
-    let firstTimeBackfillEtaCount = 0;
-    const backfillLabels = new Set();
-
+    const updates = [];
     for (const r of itemsMap.values()) {
       if (!isDb404Kind(r.kind) || r.kind === "went_live") continue;
       const upc = r.upc || calcUPC(r.sku);
       const entry = upc ? eanDict.get(upc) : null;
       if (!entry) continue;
-      const hadNameBefore = Boolean(normCleanText(r.name) || normCleanText(r.eanName));
       const res = applyEanEntryToRecord(r, entry);
-      if (res.changed && !isInitialBaseline) {
-        const isFirstDs = !hadPriorDsData && Boolean(entry.dsTitle || entry.dsImageUrl || entry.dsEta);
-        const isFirstDk = !hadPriorDkData && Boolean(entry.dkTitle || entry.dkImageUrl || entry.dkEta);
-        const isFirstRx = !hadPriorRxData && Boolean(entry.rxTitle);
-        const isFirstCs = !hadPriorCsData && Boolean(entry.csTitle);
-        const isFirstPb = !hadPriorPbData && Boolean(entry.pbTitle || entry.pbImageUrl);
-        const isFirstMc = !hadPriorMcData && Boolean(entry.mcTitle || entry.mcImageUrl || entry.mcEta);
-        const isFirstIn = !hadPriorInData && Boolean(entry.inTitle || entry.inImageUrl || entry.inEta);
-        if (isFirstDs || isFirstDk || isFirstRx || isFirstCs || isFirstPb || isFirstMc || isFirstIn) {
-          if (isFirstDs) backfillLabels.add("DSModellismo.it");
-          if (isFirstDk) backfillLabels.add("Dobré-Knihy.cz");
-          if (isFirstRx) backfillLabels.add("Reflexshop.hu");
-          if (isFirstCs) backfillLabels.add("Coolshop");
-          if (isFirstPb) backfillLabels.add("Pokebreak.eu");
-          if (isFirstMc) backfillLabels.add("MysteryCollective.com");
-          if (isFirstIn) backfillLabels.add("Innelec.com");
-          const histEntry = buildHistoryEntry(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
-          alertMgr.historyEvents.push(histEntry);
-          if (!hadNameBefore || res.changes.some((c) => c.field === "Имя (EAN)")) {
-            firstTimeBackfillReveals.push({ sku: r.sku, series: r.series || "", name: r.eanName || "", src: (r.eanSources || []).join(", ") });
-          } else {
-            firstTimeBackfillEtaCount++;
-          }
-        } else {
-          alertMgr.registerAlert(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
-        }
-      }
+      if (res.changed) updates.push({ r, res });
     }
-
-    if ((firstTimeBackfillReveals.length > 0 || firstTimeBackfillEtaCount > 0) && TG_BOT_TOKEN && activeRecipients.size > 0) {
-      firstTimeBackfillReveals.sort((a, b) => b.sku - a.sku);
-      const srcStr = Array.from(backfillLabels).join(" + ");
-      const sampleLines = firstTimeBackfillReveals
-        .slice(0, 22)
-        .map((x) => `• <code>${x.sku}</code> <b>${escHtml(x.name)}</b>${x.series ? ` <i>(${escHtml(x.series)})</i>` : ""}`);
-      await sendTelegramText(
-        [
-          `<b>ПЕРВИЧНЫЙ ИМПОРТ НОВЫХ БАЗ (${escHtml(srcStr)})</b>`,
-          `Новых и уточнённых имён: <b>${firstTimeBackfillReveals.length}</b>${firstTimeBackfillEtaCount > 0 ? ` · Дополнено дат релиза (ETA) и фото: <b>${firstTimeBackfillEtaCount}</b>` : ""}`,
-          "<i>Чтобы не заваливать чат сотнями отдельных постов, первичный импорт собран в одно сообщение. Все карточки уже записаны в базу, попадут в потоки ожидания фото и будут доступны в HTML-сводке /day сразу после завершения прохода.</i>",
-          "",
-          ...sampleLines,
-          firstTimeBackfillReveals.length > 22 ? `<i>... и ещё ${firstTimeBackfillReveals.length - 22} шт. (полная витрина — в /day)</i>` : "",
-          "",
-          "<i>Со следующего прогона каждое новое появление будет приходить отдельным постом сразу.</i>"
-        ]
-          .filter(Boolean)
-          .join("\n"),
-        true
-      );
+    if (!isInitialBaseline && updates.length <= RETAILER_DIGEST_FROM) {
+      for (const { r, res } of updates) alertMgr.registerAlert(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
+    } else if (!isInitialBaseline) {
+      for (const { r, res } of updates) {
+        alertMgr.historyEvents.push(buildHistoryEntry(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false));
+      }
+      await sendTelegramText(formatRetailerDigest(updates), true);
     }
   }
 
@@ -4190,22 +4148,18 @@ async function runSingleMode() {
   console.log(`[SINGLE] Starting silent scan ${RANGE_START}-${RANGE_END} | db=${itemsMap.size} SKUs | ${formatKztTime()}`);
 
   const alertMgr = createLiveAlertManager(isInitialBaseline);
-  const hadPriorDsData = Array.from(eanDict.values()).some((v) => Boolean(v?.dsTitle));
-  const hadPriorRxData = Array.from(eanDict.values()).some((v) => Boolean(v?.rxTitle));
-  const hadPriorPbData = Array.from(eanDict.values()).some((v) => Boolean(v?.pbTitle));
-  const hadPriorInData = Array.from(eanDict.values()).some((v) => Boolean(v?.inTitle || v?.inEta));
   const eanStats = { pf: 0, heo: 0, ds: 0, rx: 0, cs: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
 
   if (!SKIP_EAN) {
     const [pf, heo, ds, rx, cs, pb, mc, inn, kd, ibs] = await Promise.all([
-      fetchPalletfly(eanDict, isInitialBaseline),
-      fetchHeo(eanDict, isInitialBaseline),
-      fetchDsModellismo(eanDict, isInitialBaseline || !hadPriorDsData),
-      fetchReflexshop(eanDict, isInitialBaseline || !hadPriorRxData),
+      fetchPalletfly(eanDict),
+      fetchHeo(eanDict),
+      fetchDsModellismo(eanDict),
+      fetchReflexshop(eanDict),
       fetchCoolshop(eanDict),
-      fetchPokebreak(eanDict, isInitialBaseline || !hadPriorPbData),
+      fetchPokebreak(eanDict),
       fetchMysteryCollective(eanDict),
-      fetchInnelec(eanDict, isInitialBaseline || !hadPriorInData),
+      fetchInnelec(eanDict),
       fetchKnihyDobrovsky(eanDict),
       fetchIbsAlgolia(eanDict)
     ]);
