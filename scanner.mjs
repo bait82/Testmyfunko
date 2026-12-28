@@ -69,6 +69,7 @@ const SHARD_OUT_FILE = process.env.SHARD_OUT_FILE
   : path.join(SHARDS_DIR, `shard-${SHARD_ID}.json.gz`);
 
 const RUN_STARTED_AT = Date.now();
+const inScanRange = (sku) => sku >= RANGE_START && sku <= RANGE_END; // shops report nothing about cards outside it
 const DEADLINE_MS = RUN_STARTED_AT + MAX_RUNTIME_MIN * 60 * 1000;
 
 // ===================== HELPERS =====================
@@ -1276,7 +1277,7 @@ async function fetchElbenwaldPrefixes(eanDict, itemsMap, targetSkusSet = null, m
 
   for (const r of itemsMap.values()) {
     if (targetSkusSet && !targetSkusSet.has(r.sku)) continue;
-    if (!isDb404Kind(r.kind) || r.kind === "went_live") continue;
+    if (!inScanRange(r.sku) || !isDb404Kind(r.kind) || r.kind === "went_live") continue;
     if (normCleanText(r.name) || r.eanDecoded) continue;
     const upc = r.upc || calcUPC(r.sku);
     if (upc && upc.length >= 10) prefixes.add(upc.slice(0, 9));
@@ -3803,7 +3804,7 @@ async function pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, o
 
     const updates = [];
     for (const r of itemsMap.values()) {
-      if (!isDb404Kind(r.kind) || r.kind === "went_live") continue;
+      if (!inScanRange(r.sku) || !isDb404Kind(r.kind) || r.kind === "went_live") continue;
       const upc = r.upc || calcUPC(r.sku);
       const entry = upc ? eanDict.get(upc) : null;
       if (!entry) continue;
@@ -3826,7 +3827,7 @@ async function pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, o
   eanStats.ew = ew.matched;
   for (const upc of Object.keys(ew.patchObj || {})) {
     const r = itemsMap.get(upcToFunkoSku(upc));
-    if (!r || !isDb404Kind(r.kind) || r.kind === "went_live") continue;
+    if (!r || !inScanRange(r.sku) || !isDb404Kind(r.kind) || r.kind === "went_live") continue;
     const res = applyEanEntryToRecord(r, eanDict.get(upc));
     if (res.changed && !isInitialBaseline) alertMgr.registerAlert(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
   }
