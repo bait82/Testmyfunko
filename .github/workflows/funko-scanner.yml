@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   prepare:
-    name: "Подготовка плана и 12 баз EAN"
+    name: "Подготовка плана"
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
@@ -44,7 +44,7 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Build 20-thread plan & poll bulk EAN DBs
+      - name: Build 20-thread plan
         id: prep
         env:
           NODE_OPTIONS: "--dns-result-order=ipv4first"
@@ -108,7 +108,7 @@ jobs:
           '
 
   scan-shards:
-    name: "Поток ${{ matrix.shard }} / 20 ${{ matrix.shard == 20 && '(отдельные карточки)' || matrix.shard > 17 && '(поиск фото)' || '(88000–105000)' }}"
+    name: "Поток ${{ matrix.shard }} / 20 ${{ matrix.shard == 20 && '(магазины)' || matrix.shard > 17 && '(поиск фото)' || '(88000–105000)' }}"
     needs: prepare
     if: ${{ needs.prepare.outputs.run_shards == 'true' }}
     runs-on: ubuntu-latest

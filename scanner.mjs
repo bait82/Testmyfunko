@@ -4,10 +4,10 @@
  * Zero external dependencies — Node.js 20/22 built-ins only.
  *
  * Execution Modes (RUN_MODE):
- *   - "prepare" : Loads state.json.gz, polls bulk EAN DBs, fetches the sitemap and builds a 100% disjoint plan:
+ *   - "prepare" : Loads state.json.gz, fetches the sitemap and builds a 100% disjoint plan:
  *                 threads 1..17 = equal parts of 88000..105000, 18..19 = named cards waiting for photos,
- *                 20 = separate cards (tracked outside the range, limited editions, cards that already have photos).
- *   - "shard"   : Scans ONLY the SKUs assigned to SHARD_ID, runs the Elbenwald prefix check for them,
+ *                 20 = retailers (Innelec, Reflexshop, Heo, Palletfly... — 12 EAN DBs, no Funko requests).
+ *   - "shard"   : Scans ONLY the SKUs assigned to SHARD_ID (thread 20 polls retailers instead),
  *                 streams live alerts, holds box-only changes, writes periodic checkpoints & the final shard artifact.
  *   - "merge"   : Merges all shard artifacts into state.json.gz & history.json without conflicts.
  *   - "single"  : Standalone single-process mode (for local testing / small ranges).
@@ -35,7 +35,7 @@ const RUN_MODE = (process.env.RUN_MODE || "single").trim().toLowerCase(); // pre
 const SHARD_ID = Number(process.env.SHARD_ID || 0);
 const TOTAL_RANGE_SHARDS = Math.max(1, Number(process.env.TOTAL_RANGE_SHARDS || 17));
 const PHOTO_SHARDS = Math.max(1, Number(process.env.PHOTO_SHARDS || 2));
-const TOTAL_SHARDS = TOTAL_RANGE_SHARDS + PHOTO_SHARDS + 1; // +1 = separate cards
+const TOTAL_SHARDS = TOTAL_RANGE_SHARDS + PHOTO_SHARDS + 1; // +1 = retailers
 
 const RANGE_START = Number(process.env.RANGE_START || 88000);
 const RANGE_END = Number(process.env.RANGE_END || 105000);
@@ -1204,7 +1204,7 @@ async function fetchHeo(eanDict, isInitial) {
 }
 
 // 3. Elbenwald (scoped strictly to targetSkusSet when running in shard mode!)
-async function fetchElbenwaldPrefixes(eanDict, itemsMap, targetSkusSet = null) {
+async function fetchElbenwaldPrefixes(eanDict, itemsMap, targetSkusSet = null, maxPrefixes = 80) {
   const prefixes = new Set();
   const patchObj = {};
 
@@ -1217,17 +1217,23 @@ async function fetchElbenwaldPrefixes(eanDict, itemsMap, targetSkusSet = null) {
     if (upc && upc.length >= 10) prefixes.add(upc.slice(0, 10));
   }
 
-  const list = Array.from(prefixes).slice(0, targetSkusSet ? 25 : 80);
+  const list = Array.from(prefixes).slice(0, maxPrefixes);
   const seenHandles = new Set();
   let matched = 0;
 
   for (const pref of list) {
+    if (Date.now() >= DEADLINE_MS) break;
+    await sleep(700);
     try {
       const r = await fetchWithTimeout(
         `https://elbenwald.de/search/suggest.json?q=${encodeURIComponent(pref)}&resources[type]=product&resources[limit]=10`,
         {},
         10000
       );
+      if (r.status === 429 || r.status === 403) {
+        console.warn(`[EW] HTTP ${r.status} — stopping until the next run`);
+        break;
+      }
       if (!r.ok) continue;
       const j = await r.json();
       const prods = j?.resources?.results?.products || [];
@@ -3123,28 +3129,20 @@ export function buildDisjointPlan(itemsMap, sitemapSet, rangeStart, rangeEnd, to
   const assigned = new Set();
   const funkoNamedNoPhoto = [];
   const eanNamedNoPhoto = [];
-  const outsideRange = [];
-  const limitedOrPhoto = [];
 
   const inRange = (sku) => sku >= rangeStart && sku <= rangeEnd;
-  // A manual run over a narrow range must not pull the rest of the DB in as "outside" cards
-  const isOutside = (sku) => sku < Math.min(rangeStart, 88000) || sku > Math.max(rangeEnd, 105000);
   for (const r of itemsMap.values()) {
-    if (!isDb404Kind(r.kind) || r.online || r.kind === "went_live") continue;
-    if (isOutside(r.sku)) outsideRange.push(r.sku);
-    else if (!inRange(r.sku)) continue;
-    else if (r.hasPhotos) limitedOrPhoto.push(r.sku);
-    else if (normCleanText(r.name)) funkoNamedNoPhoto.push(r.sku);
+    if (!inRange(r.sku)) continue;
+    if (!isDb404Kind(r.kind) || r.online || r.kind === "went_live" || r.hasPhotos) continue;
+    if (normCleanText(r.name)) funkoNamedNoPhoto.push(r.sku);
     else if (normCleanText(r.eanName)) eanNamedNoPhoto.push(r.sku);
-    else if (r.isLimited) limitedOrPhoto.push(r.sku);
   }
-  for (const list of [funkoNamedNoPhoto, eanNamedNoPhoto, outsideRange, limitedOrPhoto]) list.sort((a, b) => b - a);
-
+  funkoNamedNoPhoto.sort((a, b) => b - a);
+  eanNamedNoPhoto.sort((a, b) => b - a);
   const photoSkus = [...funkoNamedNoPhoto, ...eanNamedNoPhoto];
-  const separateSkus = [...limitedOrPhoto, ...outsideRange];
-  for (const sku of [...photoSkus, ...separateSkus]) assigned.add(sku);
+  for (const sku of photoSkus) assigned.add(sku);
 
-  // Remaining candidates in [rangeStart..rangeEnd] — strictly excluding photo & separate-card threads, live sitemap SKUs (unless tracked 404), and already_live
+  // Remaining candidates in [rangeStart..rangeEnd] — strictly excluding the photo threads, live sitemap SKUs (unless tracked 404), and already_live
   const remaining = [];
   for (let sku = rangeEnd; sku >= rangeStart; sku--) {
     if (assigned.has(sku)) continue;
@@ -3204,12 +3202,12 @@ export function buildDisjointPlan(itemsMap, sitemapSet, rangeStart, rangeEnd, to
     };
   }
 
-  const separateId = totalRangeShards + photoShards + 1;
-  shards[String(separateId)] = {
-    id: separateId,
-    role: "separate_cards",
-    label: `Поток ${separateId} — отдельные карточки (лимитки и с фото: ${limitedOrPhoto.length}, вне диапазона: ${outsideRange.length})`,
-    skus: separateSkus
+  const retailersId = totalRangeShards + photoShards + 1;
+  shards[String(retailersId)] = {
+    id: retailersId,
+    role: "retailers",
+    label: `Поток ${retailersId} — магазины (12 баз EAN)`,
+    skus: []
   };
 
   return {
@@ -3722,18 +3720,10 @@ async function scanAssignedSkus({
   return { updatedItemsMap, firstLookSkus, scannedCount, total429s, abortedBy403, stoppedByDeadline };
 }
 
-// ===================== MODE 1: PREPARE + 12 EAN DBs =====================
+// ===================== MODE 1: PREPARE =====================
 async function runPrepareMode() {
   const { itemsMap, eanDict, hasPriorBaseline } = loadState();
   const isInitialBaseline = !hasPriorBaseline;
-  const hadPriorDsData = Array.from(eanDict.values()).some((v) => Boolean(v?.dsTitle));
-  const hadPriorDkData = Array.from(eanDict.values()).some((v) => Boolean(v?.dkTitle));
-  const hadPriorRxData = Array.from(eanDict.values()).some((v) => Boolean(v?.rxTitle));
-  const hadPriorCsData = Array.from(eanDict.values()).some((v) => Boolean(v?.csTitle));
-  const hadPriorPbData = Array.from(eanDict.values()).some((v) => Boolean(v?.pbTitle));
-  const hadPriorMcData = Array.from(eanDict.values()).some((v) => Boolean(v?.mcTitle));
-  const hadPriorInData = Array.from(eanDict.values()).some((v) => Boolean(v?.inTitle || v?.inEta));
-  await refreshRecipients(true);
 
   const knownSeriesSet = new Set();
   for (const r of itemsMap.values()) {
@@ -3744,11 +3734,44 @@ async function runPrepareMode() {
     `[PREPARE] Starting silent scan ${RANGE_START}-${RANGE_END} | shards=${TOTAL_SHARDS} | db=${itemsMap.size} SKUs | ${formatKztTime()}`
   );
 
-  const alertMgr = createLiveAlertManager(isInitialBaseline);
+  const sitemapSet = await fetchSitemapLiveSet();
+  const plan = buildDisjointPlan(itemsMap, sitemapSet, RANGE_START, RANGE_END, TOTAL_RANGE_SHARDS, PHOTO_SHARDS);
+
+  for (const sh of Object.values(plan.shards)) {
+    console.log(`[PLAN] ${sh.label}`);
+  }
+
+  const dictObj = {};
+  for (const [k, v] of eanDict.entries()) dictObj[k] = v;
+
+  fs.mkdirSync(BUNDLE_DIR, { recursive: true });
+  writeGzipJson(path.join(BUNDLE_DIR, "base-state.json.gz"), {
+    startedAtIso: new Date(RUN_STARTED_AT).toISOString(),
+    hasPriorBaseline,
+    quietBeforeMs: getQuietBeforeMs(),
+    items: Array.from(itemsMap.values()).map(compactItemForSave),
+    eanDict: dictObj,
+    sitemapSkus: Array.from(sitemapSet),
+    knownSeries: Array.from(knownSeriesSet)
+  });
+  fs.writeFileSync(path.join(BUNDLE_DIR, "plan.json"), JSON.stringify(plan, null, 2));
+  console.log(`[PREPARE] Bundle saved to ${BUNDLE_DIR} (total disjoint SKUs=${plan.totalAssignedSkus})`);
+}
+
+// ===================== THREAD 20: RETAILERS (12 EAN DBs, NO FUNKO REQUESTS) =====================
+async function pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, onBulkDone }) {
+  const hadPriorDsData = Array.from(eanDict.values()).some((v) => Boolean(v?.dsTitle));
+  const hadPriorDkData = Array.from(eanDict.values()).some((v) => Boolean(v?.dkTitle));
+  const hadPriorRxData = Array.from(eanDict.values()).some((v) => Boolean(v?.rxTitle));
+  const hadPriorCsData = Array.from(eanDict.values()).some((v) => Boolean(v?.csTitle));
+  const hadPriorPbData = Array.from(eanDict.values()).some((v) => Boolean(v?.pbTitle));
+  const hadPriorMcData = Array.from(eanDict.values()).some((v) => Boolean(v?.mcTitle));
+  const hadPriorInData = Array.from(eanDict.values()).some((v) => Boolean(v?.inTitle || v?.inEta));
+
   const eanStats = { pf: 0, heo: 0, ds: 0, rx: 0, cs: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
 
   if (!SKIP_EAN) {
-    console.log(`[PREPARE] Polling 12 EAN databases (Palletfly, Heo, DSModellismo [full=${!hadPriorDsData}], Reflexshop [full=${!hadPriorRxData}], Coolshop, Pokebreak [full=${!hadPriorPbData}], MysteryCollective [single-only], Innelec [full=${!hadPriorInData}], KnihyDobrovsky, IBS) + Dobré-Knihy sync file...`);
+    console.log(`[RETAILERS] Polling 12 EAN databases (Palletfly, Heo, DSModellismo [full=${!hadPriorDsData}], Reflexshop [full=${!hadPriorRxData}], Coolshop, Pokebreak [full=${!hadPriorPbData}], MysteryCollective [single-only], Innelec [full=${!hadPriorInData}], KnihyDobrovsky, IBS) + Dobré-Knihy sync file...`);
     const [pf, heo, ds, rx, cs, pb, mc, inn, kd, ibs] = await Promise.all([
       fetchPalletfly(eanDict, isInitialBaseline),
       fetchHeo(eanDict, isInitialBaseline),
@@ -3773,7 +3796,7 @@ async function runPrepareMode() {
     eanStats.dk = dk;
     eanStats.kd = kd;
     eanStats.ibs = ibs;
-    console.log(`[PREPARE] Bulk EAN done: PF=${pf}, Heo=${heo}, DS=${ds}, RX=${rx}, CS=${cs}, PB=${pb}, MC=${mc}, IN=${inn}, DK=${dk}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
+    console.log(`[RETAILERS] Bulk EAN done: PF=${pf}, Heo=${heo}, DS=${ds}, RX=${rx}, CS=${cs}, PB=${pb}, MC=${mc}, IN=${inn}, DK=${dk}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
 
     const firstTimeBackfillReveals = [];
     let firstTimeBackfillEtaCount = 0;
@@ -3825,7 +3848,7 @@ async function runPrepareMode() {
         [
           `<b>ПЕРВИЧНЫЙ ИМПОРТ НОВЫХ БАЗ (${escHtml(srcStr)})</b>`,
           `Новых и уточнённых имён: <b>${firstTimeBackfillReveals.length}</b>${firstTimeBackfillEtaCount > 0 ? ` · Дополнено дат релиза (ETA) и фото: <b>${firstTimeBackfillEtaCount}</b>` : ""}`,
-          "<i>Чтобы не заваливать чат сотнями отдельных постов, первичный импорт собран в одно сообщение. Все карточки уже записаны в базу, подключены в потоки ожидания фото и будут доступны в HTML-сводке /day сразу после завершения прохода.</i>",
+          "<i>Чтобы не заваливать чат сотнями отдельных постов, первичный импорт собран в одно сообщение. Все карточки уже записаны в базу, попадут в потоки ожидания фото и будут доступны в HTML-сводке /day сразу после завершения прохода.</i>",
           "",
           ...sampleLines,
           firstTimeBackfillReveals.length > 22 ? `<i>... и ещё ${firstTimeBackfillReveals.length - 22} шт. (полная витрина — в /day)</i>` : "",
@@ -3839,34 +3862,52 @@ async function runPrepareMode() {
     }
   }
 
-  const sitemapSet = await fetchSitemapLiveSet();
-  const plan = buildDisjointPlan(itemsMap, sitemapSet, RANGE_START, RANGE_END, TOTAL_RANGE_SHARDS, PHOTO_SHARDS);
+  await onBulkDone(eanStats); // alerts for these are already out — keep them even if Elbenwald hangs
 
-  for (const sh of Object.values(plan.shards)) {
-    console.log(`[PLAN] ${sh.label}`);
+  const ew = SKIP_EAN ? { matched: 0 } : await fetchElbenwaldPrefixes(eanDict, itemsMap, null, 600);
+  eanStats.ew = ew.matched;
+  for (const upc of Object.keys(ew.patchObj || {})) {
+    const r = itemsMap.get(upcToFunkoSku(upc));
+    if (!r || !isDb404Kind(r.kind) || r.kind === "went_live") continue;
+    const res = applyEanEntryToRecord(r, eanDict.get(upc));
+    if (res.changed && !isInitialBaseline) alertMgr.registerAlert(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
   }
+  return eanStats;
+}
 
-  await alertMgr.drain();
+async function runRetailerShard(base, shardSpec) {
+  console.log(`[SHARD ${SHARD_ID}] Starting: ${shardSpec.label}`);
+  await refreshRecipients(true);
+  const itemsMap = new Map((base.items || []).map((it) => [Number(it.sku), it]));
+  const eanDict = new Map(Object.entries(base.eanDict || {}));
+  const before = new Map(Array.from(eanDict, ([upc, v]) => [upc, JSON.stringify(v)]));
+  const isInitialBaseline = !base.hasPriorBaseline;
+  const alertMgr = createLiveAlertManager(isInitialBaseline);
 
-  const dictObj = {};
-  for (const [k, v] of eanDict.entries()) dictObj[k] = v;
+  // No updatedItems here: merge applies the patch on top of the fresh Funko data from the other threads
+  const eanDictPatch = {};
+  const save = async (reason, eanStats) => {
+    await alertMgr.drain();
+    for (const [upc, v] of eanDict) if (before.get(upc) !== JSON.stringify(v)) eanDictPatch[upc] = v;
+    if (DRY_RUN) return;
+    writeGzipJson(SHARD_OUT_FILE, {
+      shardId: SHARD_ID,
+      role: shardSpec.role,
+      label: shardSpec.label,
+      reason,
+      finishedAt: new Date().toISOString(),
+      scannedCount: 0,
+      eanStats,
+      eanDictPatch,
+      historyEvents: alertMgr.historyEvents,
+      overflowAlerts: alertMgr.overflowAlerts,
+      alertsCount: alertMgr.alertsMap.size
+    });
+  };
 
-  fs.mkdirSync(BUNDLE_DIR, { recursive: true });
-  writeGzipJson(path.join(BUNDLE_DIR, "base-state.json.gz"), {
-    startedAtIso: new Date(RUN_STARTED_AT).toISOString(),
-    hasPriorBaseline,
-    quietBeforeMs: getQuietBeforeMs(),
-    items: Array.from(itemsMap.values()).map(compactItemForSave),
-    eanDict: dictObj,
-    sitemapSkus: Array.from(sitemapSet),
-    knownSeries: Array.from(knownSeriesSet),
-    eanStats,
-    prepareHistoryEvents: alertMgr.historyEvents,
-    prepareAlertsCount: alertMgr.alertsMap.size,
-    prepareOverflow: alertMgr.overflowAlerts
-  });
-  fs.writeFileSync(path.join(BUNDLE_DIR, "plan.json"), JSON.stringify(plan, null, 2));
-  console.log(`[PREPARE] Bundle saved to ${BUNDLE_DIR} (total disjoint SKUs=${plan.totalAssignedSkus})`);
+  const eanStats = await pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, onBulkDone: (st) => save("bulk_done", st) });
+  await save("completed", eanStats);
+  console.log(`[SHARD ${SHARD_ID}] Finished: retailers=${JSON.stringify(eanStats)}, changed entries=${Object.keys(eanDictPatch).length}, alerts=${alertMgr.alertsMap.size}`);
 }
 
 // ===================== MODE 2: SHARD (1..20) =====================
@@ -3887,6 +3928,11 @@ async function runShardMode() {
     throw new Error(`Shard ${SHARD_ID} not found in plan.json`);
   }
 
+  if (shardSpec.role === "retailers") {
+    await runRetailerShard(base, shardSpec);
+    return;
+  }
+
   console.log(`[SHARD ${SHARD_ID}] Starting: ${shardSpec.label}`);
   await refreshRecipients(true);
 
@@ -3898,8 +3944,6 @@ async function runShardMode() {
   const isInitialBaseline = !base.hasPriorBaseline;
 
   const alertMgr = createLiveAlertManager(isInitialBaseline);
-  let ewMatched = 0;
-  let ewPatch = {};
 
   const saveShardArtifact = (reason, updatedItemsMap, stats) => {
     if (DRY_RUN) return;
@@ -3914,8 +3958,6 @@ async function runShardMode() {
       total429s: stats.total429s,
       abortedBy403: stats.abortedBy403,
       stoppedByDeadline: stats.stoppedByDeadline,
-      ewMatched,
-      eanDictPatch: ewPatch,
       updatedItems: Array.from(updatedItemsMap.values()).map(compactItemForSave),
       historyEvents: alertMgr.historyEvents,
       boxOnlyUpdates: alertMgr.boxOnlyUpdates,
@@ -3935,30 +3977,6 @@ async function runShardMode() {
     alertMgr,
     onPeriodicCheckpoint: saveShardArtifact
   });
-
-  // Elbenwald prefix check strictly scoped to THIS shard's own assigned SKUs (zero cross-shard overlap!)
-  if (!SKIP_EAN && Date.now() < DEADLINE_MS && shardSpec.skus.length > 0) {
-    const mySkusSet = new Set(shardSpec.skus);
-    const ewRes = await fetchElbenwaldPrefixes(eanDict, itemsMap, mySkusSet);
-    ewMatched = ewRes.matched;
-    ewPatch = ewRes.patchObj;
-    if (ewMatched > 0) {
-      for (const sku of mySkusSet) {
-        const r = itemsMap.get(sku);
-        if (!r || !isDb404Kind(r.kind) || r.kind === "went_live") continue;
-        const upc = r.upc || calcUPC(sku);
-        const entry = upc ? eanDict.get(upc) : null;
-        if (!entry) continue;
-        const res = applyEanEntryToRecord(r, entry);
-        if (res.changed) {
-          scanRes.updatedItemsMap.set(sku, r);
-          if (!isInitialBaseline && !scanRes.firstLookSkus.has(sku)) {
-            alertMgr.registerAlert(sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
-          }
-        }
-      }
-    }
-  }
 
   await alertMgr.drain();
   saveShardArtifact("completed", scanRes.updatedItemsMap, scanRes);
@@ -3989,11 +4007,13 @@ async function runMergeMode() {
   let total429s = 0;
   let any403 = false;
   let anyDeadline = false;
-  let totalEw = 0;
-  let totalAlerts = base.prepareAlertsCount || 0;
-  const allNewHistory = [...(base.prepareHistoryEvents || [])];
+  let eanStats = {};
+  let totalAlerts = 0;
+  const allNewHistory = [];
   const allBoxOnly = [];
-  const allOverflow = [...(base.prepareOverflow || [])];
+  const allOverflow = [];
+  const createdBefore = new Set((base.items || []).filter((it) => isDb404Kind(it.kind)).map((it) => Number(it.sku)));
+  const knownBefore = new Set((base.items || []).map((it) => Number(it.sku)));
   const completedShardIds = [];
 
   for (const file of shardFiles) {
@@ -4004,7 +4024,7 @@ async function runMergeMode() {
       total429s += sh.total429s || 0;
       if (sh.abortedBy403) any403 = true;
       if (sh.stoppedByDeadline) anyDeadline = true;
-      totalEw += sh.ewMatched || 0;
+      if (sh.eanStats) eanStats = sh.eanStats;
       totalAlerts += sh.alertsCount || 0;
 
       if (sh.eanDictPatch && typeof sh.eanDictPatch === "object") {
@@ -4037,6 +4057,25 @@ async function runMergeMode() {
     }
   }
 
+  // Retailer data goes on top of the fresh Funko data. Thread 20 has already sent alerts for the cards it knew;
+  // cards created during this very run get theirs here.
+  const alertMgr = createLiveAlertManager(!base.hasPriorBaseline);
+  for (const r of itemsMap.values()) {
+    if (!isDb404Kind(r.kind) || r.kind === "went_live") continue;
+    const upc = r.upc || calcUPC(r.sku);
+    const entry = upc ? eanDict.get(upc) : null;
+    if (!entry) continue;
+    const res = applyEanEntryToRecord(r, entry);
+    const isNewThisRun = knownBefore.has(r.sku) && !createdBefore.has(r.sku);
+    if (res.changed && isNewThisRun && base.hasPriorBaseline) {
+      alertMgr.registerAlert(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
+    }
+  }
+  await alertMgr.drain();
+  totalAlerts += alertMgr.alertsMap.size;
+  allNewHistory.push(...alertMgr.historyEvents);
+  allOverflow.push(...alertMgr.overflowAlerts);
+
   if (base.hasPriorBaseline) {
     for (const ev of allNewHistory) {
       const targetItem = itemsMap.get(Number(ev?.sku));
@@ -4059,7 +4098,6 @@ async function runMergeMode() {
 
   const startedMs = Date.parse(base.startedAtIso || "") || RUN_STARTED_AT;
   const durationMin = Math.max(1, Math.round((Date.now() - startedMs) / 60000));
-  const eanStats = { ...(base.eanStats || {}), ew: totalEw };
   const isInitialBaseline = !base.hasPriorBaseline;
 
   const summaryObj = {
