@@ -9,19 +9,15 @@ on:
         required: false
         default: "false"
       range_start:
-        description: "От SKU (по умолчанию 91000)"
+        description: "От SKU (по умолчанию 88000)"
         required: false
-        default: "91000"
+        default: "88000"
       range_end:
         description: "До SKU (по умолчанию 105000)"
         required: false
         default: "105000"
       skip_ean:
         description: "Пропустить 12 EAN-баз (true / false)"
-        required: false
-        default: "false"
-      skip_eu:
-        description: "Не проверять европейский сайт (true / false)"
         required: false
         default: "false"
 
@@ -48,18 +44,18 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Build 11 US + 3 EU thread plan & poll bulk EAN DBs
+      - name: Build 20-thread plan & poll bulk EAN DBs
         id: prep
         env:
           NODE_OPTIONS: "--dns-result-order=ipv4first"
           RUN_MODE: "prepare"
-          TOTAL_RANGE_SHARDS: "10"
-          EU_SHARDS: ${{ github.event.inputs.skip_eu == 'true' && '0' || '3' }}
+          TOTAL_RANGE_SHARDS: "17"
+          PHOTO_SHARDS: "2"
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           SUBSCRIBERS_API_URL: ${{ secrets.SUBSCRIBERS_API_URL }}
           WORKER_API_SECRET: ${{ secrets.WORKER_API_SECRET }}
-          RANGE_START: ${{ github.event.inputs.range_start || '91000' }}
+          RANGE_START: ${{ github.event.inputs.range_start || '88000' }}
           RANGE_END: ${{ github.event.inputs.range_end || '105000' }}
           SKIP_EAN: ${{ github.event.inputs.skip_ean || 'false' }}
           TEST_TELEGRAM_ONLY: ${{ github.event.inputs.test_telegram_only || 'false' }}
@@ -112,7 +108,7 @@ jobs:
           '
 
   scan-shards:
-    name: "Поток ${{ matrix.shard }} / 14${{ matrix.shard > 11 && ' (Европа)' || '' }}"
+    name: "Поток ${{ matrix.shard }} / 20 ${{ matrix.shard == 20 && '(отдельные карточки)' || matrix.shard > 17 && '(поиск фото)' || '(88000–105000)' }}"
     needs: prepare
     if: ${{ needs.prepare.outputs.run_shards == 'true' }}
     runs-on: ubuntu-latest
@@ -120,7 +116,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(github.event.inputs.skip_eu == 'true' && '[1,2,3,4,5,6,7,8,9,10,11]' || '[1,2,3,4,5,6,7,8,9,10,11,12,13,14]') }}
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -141,13 +137,13 @@ jobs:
           NODE_OPTIONS: "--dns-result-order=ipv4first"
           RUN_MODE: "shard"
           SHARD_ID: "${{ matrix.shard }}"
-          TOTAL_RANGE_SHARDS: "10"
-          EU_SHARDS: ${{ github.event.inputs.skip_eu == 'true' && '0' || '3' }}
+          TOTAL_RANGE_SHARDS: "17"
+          PHOTO_SHARDS: "2"
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           SUBSCRIBERS_API_URL: ${{ secrets.SUBSCRIBERS_API_URL }}
           WORKER_API_SECRET: ${{ secrets.WORKER_API_SECRET }}
-          RANGE_START: ${{ github.event.inputs.range_start || '91000' }}
+          RANGE_START: ${{ github.event.inputs.range_start || '88000' }}
           RANGE_END: ${{ github.event.inputs.range_end || '105000' }}
           SKIP_EAN: ${{ github.event.inputs.skip_ean || 'false' }}
           WORKER_COUNT: "2"
@@ -211,13 +207,13 @@ jobs:
         env:
           NODE_OPTIONS: "--dns-result-order=ipv4first"
           RUN_MODE: "merge"
-          TOTAL_RANGE_SHARDS: "10"
-          EU_SHARDS: ${{ github.event.inputs.skip_eu == 'true' && '0' || '3' }}
+          TOTAL_RANGE_SHARDS: "17"
+          PHOTO_SHARDS: "2"
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           SUBSCRIBERS_API_URL: ${{ secrets.SUBSCRIBERS_API_URL }}
           WORKER_API_SECRET: ${{ secrets.WORKER_API_SECRET }}
-          RANGE_START: ${{ github.event.inputs.range_start || '91000' }}
+          RANGE_START: ${{ github.event.inputs.range_start || '88000' }}
           RANGE_END: ${{ github.event.inputs.range_end || '105000' }}
         run: node scanner.mjs
 
@@ -248,7 +244,7 @@ jobs:
             echo "Database unchanged."
             exit 0
           fi
-          git commit -m "chore: update Funko 404 database (11 US + 3 EU scan) [skip ci]"
+          git commit -m "chore: update Funko 404 database (20 threads) [skip ci]"
           for push_try in 1 2 3; do
             git pull --rebase --autostash origin "${GITHUB_REF_NAME:-main}" || true
             if git push origin "HEAD:${GITHUB_REF_NAME:-main}"; then
