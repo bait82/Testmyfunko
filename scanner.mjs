@@ -1514,40 +1514,52 @@ function parseKnihyDobrovskyProductHtml(eanDict, html, pageUrl) {
   return true;
 }
 
+// robots.txt of the shop closes its search and paging to bots, so products come from the sitemap it offers instead.
 async function fetchKnihyDobrovsky(eanDict) {
+  const root = "https://www.knihydobrovsky.cz";
+  const pacer = new ShopPacer(400, shopsUntil());
+  const links = new Set();
   let ingested = 0;
-  const notes = [];
-  const seenSlugs = new Set();
-  for (const q of ["08896989", "Funko"]) {
-    try {
-      const r = await fetchWithTimeout(
-        `https://www.knihydobrovsky.cz/vyhledavani?sort=1&search=${encodeURIComponent(q)}`,
-        { headers: { "Accept-Language": "cs-CZ,cs;q=0.9" } },
-        15000
-      );
-      if (!r.ok) {
-        notes.push(`search HTTP ${r.status}`);
-        continue;
+  let total = 0;
+  let failed = 0;
+  let stop = "";
+  const text = async (url) => {
+    const r = await pacer.fetch(url, { headers: { "Accept-Language": "cs-CZ,cs;q=0.9" } }, 60000);
+    if (!r) throw new Error("time is over");
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.text();
+  };
+
+  try {
+    const index = await text(`${root}/sitemap/sitemap.xml`);
+    const files = [...index.matchAll(/<loc>([^<]*\/sitemap_product\d+\.xml)<\/loc>/g)].map((m) => m[1]);
+    if (files.length === 0) stop = "no product files in the sitemap";
+    for (const file of files) {
+      for (const block of (await text(file)).split("<url>").slice(1)) {
+        total++;
+        // The name says Funko, or the picture is named after a Funko barcode
+        if (!/funko|(?:889698|199014)\d{6}/i.test(block)) continue;
+        const loc = /<loc>([^<]+)<\/loc>/.exec(block)?.[1];
+        if (loc && !loc.includes("poskozene")) links.add(loc);
       }
-      const html = await r.text();
-      const links = [...new Set([...html.matchAll(/href="(\/(?:kniha|hra|figurka|darek|zbozi)\/[^"]*funko[^"]*)"/gi)].map((m) => m[1]))];
-      for (const slug of links) {
-        if (slug.includes("poskozene") || slug.includes("?") || seenSlugs.has(slug)) continue;
-        seenSlugs.add(slug);
-        if (seenSlugs.size >= 60) break;
-      }
-    } catch (_) {}
+    }
+  } catch (e) {
+    stop = `sitemap: ${e.message}`;
   }
 
-  for (const slug of seenSlugs) {
+  for (const url of links) {
     try {
-      const url = `https://www.knihydobrovsky.cz${slug}`;
-      const rp = await fetchWithTimeout(url, {}, 12000);
-      if (!rp.ok) continue;
-      if (parseKnihyDobrovskyProductHtml(eanDict, await rp.text(), url)) ingested++;
-    } catch (_) {}
+      if (parseKnihyDobrovskyProductHtml(eanDict, await text(url), url)) ingested++;
+    } catch (e) {
+      if (e.message === "time is over") {
+        stop = e.message;
+        break;
+      }
+      failed++;
+    }
   }
-  reportShop("KnihyDobrovsky", ingested, false, [`first search page only, links=${seenSlugs.size}`, ...notes].join("; "));
+  console.log(`[KD] Funko links: ${Array.from(links).slice(0, 40).join(" ")}`);
+  reportShop("KnihyDobrovsky", ingested, !stop && failed === 0, `products in sitemap=${total}, Funko links=${links.size}, failed=${failed}${stop ? `, stopped by: ${stop}` : ""}`);
   return ingested;
 }
 
