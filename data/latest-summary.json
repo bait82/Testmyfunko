@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2026-12-28T11:03:39.435Z",
-  "finishedAtKzt": "28.12.2026 16:03 KZT",
+  "finishedAt": "2026-12-28T12:03:05.016Z",
+  "finishedAtKzt": "28.12.2026 17:03 KZT",
   "durationMin": 32,
   "parallelShardsCompleted": 14,
   "isInitialBaseline": false,
@@ -15,11 +15,11 @@
   "stoppedByDeadline": false,
   "eanStats": {
     "pf": 598,
-    "heo": 1424,
+    "heo": 1427,
     "ds": 934,
-    "rx": 2,
+    "rx": 0,
     "cs": 190,
-    "pb": 0,
+    "pb": 136,
     "mc": 1347,
     "inn": 664,
     "dk": 552,
@@ -34,8 +34,8 @@
     "plainOnly": 6084,
     "limitedCount": 125,
     "eanDecodedCount": 1060,
-    "eanDictSize": 4690
+    "eanDictSize": 4691
   },
-  "alertsSentCount": 1,
+  "alertsSentCount": 0,
   "boxOnlyUpdatesCount": 0
 }
