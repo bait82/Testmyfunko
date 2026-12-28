@@ -68,6 +68,7 @@ const SHARD_OUT_FILE = process.env.SHARD_OUT_FILE
   ? path.resolve(process.env.SHARD_OUT_FILE)
   : path.join(SHARDS_DIR, `shard-${SHARD_ID}.json.gz`);
 
+const SHOPS_WORK_MIN = Math.max(1, Number(process.env.SHOPS_WORK_MIN || 20)); // thread 20 keeps polling shops this long
 const RUN_STARTED_AT = Date.now();
 const inScanRange = (sku) => sku >= RANGE_START && sku <= RANGE_END; // shops report nothing about cards outside it
 const DEADLINE_MS = RUN_STARTED_AT + MAX_RUNTIME_MIN * 60 * 1000;
@@ -1090,6 +1091,64 @@ export function applyEanEntryToRecord(rec, entry) {
 }
 
 // ===================== FULL CATALOG READER =====================
+/**
+ * Requests to one shop: evenly spaced, and when the shop answers 429 everyone waits as long as it asks
+ * (or a few seconds, longer each time in a row) and goes on slower. Gives up only when the time is over.
+ */
+class ShopPacer {
+  constructor(paceMs, until) {
+    this.paceMs = paceMs;
+    this.minPaceMs = paceMs;
+    this.until = until;
+    this.nextAt = 0;
+    this.pauses = 0;
+    this.inARow = 0;
+    this.clean = 0;
+  }
+  async slot() {
+    for (;;) {
+      const now = Date.now();
+      if (now >= this.until) return false;
+      if (now >= this.nextAt) {
+        this.nextAt = now + this.paceMs;
+        return true;
+      }
+      await sleep(Math.min(this.nextAt - now, 1000));
+    }
+  }
+  cool(retryAfter) {
+    if (this.nextAt - Date.now() > 3000) return; // another request has already started this pause
+    this.pauses++;
+    this.inARow++;
+    this.clean = 0;
+    const asked = Number(retryAfter);
+    const sec = asked > 0 ? Math.min(asked, 180) : Math.min(5 * 2 ** (this.inARow - 1), 60);
+    this.paceMs = Math.min(3000, Math.round(this.paceMs * 1.3 + 50));
+    this.nextAt = Date.now() + sec * 1000;
+    console.log(`[SHOP] 429 -> pause ${sec}s, then one request per ${this.paceMs} ms`);
+  }
+  ok() {
+    this.inARow = 0;
+    if (++this.clean >= 80 && this.paceMs > this.minPaceMs) {
+      this.paceMs = Math.max(this.minPaceMs, Math.round(this.paceMs * 0.9));
+      this.clean = 0;
+    }
+  }
+  /** Response, or null when the time is over. Retries 429 by itself. */
+  async fetch(url, init = {}, timeoutMs = 20000) {
+    while (await this.slot()) {
+      const r = await fetchWithTimeout(url, init, timeoutMs);
+      if (r.status !== 429) {
+        this.ok();
+        return r;
+      }
+      this.cool(r.headers.get("retry-after"));
+    }
+    return null;
+  }
+}
+const shopsUntil = () => Math.min(DEADLINE_MS, RUN_STARTED_AT + SHOPS_WORK_MIN * 60 * 1000);
+
 /** What each shop gave in this run: { items, complete, note }. Saved to latest-summary.json as "shops". */
 const shopReport = {};
 function reportShop(name, items, complete, note = "") {
@@ -1098,17 +1157,15 @@ function reportShop(name, items, complete, note = "") {
 }
 
 /** Reads a shop catalog page by page to its end: stops when there is nothing new left, or when the shop asks to slow down. */
-export async function readCatalogPages({ label, urlOf, parse, maxPages, headers = {}, concurrency = 3, pauseMs = 400 }) {
+export async function readCatalogPages({ label, urlOf, parse, maxPages, headers = {}, concurrency = 3, pauseMs = 130, quick = false }) {
+  if (quick) maxPages = Math.min(maxPages, concurrency);
+  const pacer = new ShopPacer(pauseMs, shopsUntil());
   const byUpc = new Map();
   let pages = 0;
   let reason = "page limit";
   let batchesWithoutNew = 0;
   let failedPages = 0;
   for (let first = 1; first <= maxPages; first += concurrency) {
-    if (Date.now() >= DEADLINE_MS) {
-      reason = "deadline";
-      break;
-    }
     let blocked = 0;
     let failed = 0;
     let withContent = 0;
@@ -1117,8 +1174,12 @@ export async function readCatalogPages({ label, urlOf, parse, maxPages, headers 
     const results = await Promise.all(
       nums.map(async (p) => {
         try {
-          const r = await fetchWithTimeout(urlOf(p), { headers }, 20000);
-          if (r.status === 403 || r.status === 429) blocked = r.status;
+          const r = await pacer.fetch(urlOf(p), { headers });
+          if (!r) {
+            blocked = "time is over";
+            return [];
+          }
+          if (r.status === 403) blocked = "HTTP 403";
           if (!r.ok) {
             if (r.status >= 500) failed++;
             return [];
@@ -1127,7 +1188,7 @@ export async function readCatalogPages({ label, urlOf, parse, maxPages, headers 
           const text = await r.text();
           if (text.trim().length > 2) withContent++; // "[]" = past the last page
           const items = parse(text);
-          if (items === null) blocked = 403; // a challenge page instead of the catalog
+          if (items === null) blocked = "HTTP 403"; // a challenge page instead of the catalog
           return items || [];
         } catch (_) {
           failed++;
@@ -1142,7 +1203,7 @@ export async function readCatalogPages({ label, urlOf, parse, maxPages, headers 
     }
     failedPages += failed;
     if (blocked) {
-      reason = `HTTP ${blocked}`;
+      reason = blocked;
       break;
     }
     // Past the last page some shops repeat it, so two batches in a row without anything new also mean the end
@@ -1151,16 +1212,17 @@ export async function readCatalogPages({ label, urlOf, parse, maxPages, headers 
       reason = "end";
       break;
     }
-    await sleep(pauseMs);
   }
+  if (quick) return byUpc; // a repeat look at the newest pages does not change the report
   if (failedPages > 0) reason += `, failed pages: ${failedPages}`;
-  reportShop(label, byUpc.size, reason === "end" && pages > 0, `pages=${pages}, stopped by: ${reason}`);
+  reportShop(label, byUpc.size, reason === "end" && pages > 0, `pages=${pages}, stopped by: ${reason}${pacer.pauses ? `, pauses after 429: ${pacer.pauses}` : ""}`);
   return byUpc;
 }
 
 // 1. Palletfly
-async function fetchPalletfly(eanDict) {
-  const maxPages = 40;
+async function fetchPalletfly(eanDict, quick = false) {
+  const maxPages = quick ? 3 : 150; // 100 rows a page, whatever page_size says
+  const pacer = new ShopPacer(300, shopsUntil());
   const baseUrl =
     "https://api.palletfly.com/filter_product_listings?wholesale=true&brands=FUNKO&page_size=200&showOutOfStock=true&catalog=wholesale&order_by=-id&format=json";
   let ingested = 0;
@@ -1169,7 +1231,11 @@ async function fetchPalletfly(eanDict) {
 
   for (let p = 1; p <= maxPages; p++) {
     try {
-      const r = await fetchWithTimeout(`${baseUrl}&page=${p}`, {}, 15000);
+      const r = await pacer.fetch(`${baseUrl}&page=${p}`);
+      if (!r) {
+        reason = "time is over";
+        break;
+      }
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json();
       const rows = Array.isArray(j?.[0]) ? j[0] : [];
@@ -1211,17 +1277,17 @@ async function fetchPalletfly(eanDict) {
       break;
     }
   }
-  reportShop("Palletfly", ingested, reason === "end" && ingested > 0, reason);
+  if (!quick) reportShop("Palletfly", ingested, reason === "end" && ingested > 0, `stopped by: ${reason}`);
   return ingested;
 }
 
 // 2. Heo
-async function fetchHeo(eanDict) {
+async function fetchHeo(eanDict, quick = false) {
   const queries = [
     { searchParams: "Me57_FCoS", limit: 1200 },
     { searchParams: "Me57_FPrO", limit: 250 },
     { searchParams: "Me57_O6", limit: 800 }
-  ].flatMap((q) => [0, 1, 2, 3].map((n) => ({ ...q, offset: n * q.limit })));
+  ].flatMap((q) => (quick ? [0] : [0, 1, 2, 3]).map((n) => ({ ...q, offset: n * q.limit })));
   let ingested = 0;
   const finished = new Set(); // queries read to the end
   const firstArticle = new Map();
@@ -1302,7 +1368,7 @@ async function fetchHeo(eanDict) {
     }
   }
   const full = finished.size === 3 && !notes.some((n) => /HTTP|error|ignored/.test(n));
-  reportShop("Heo", ingested, full && ingested > 0, notes.join("; "));
+  if (!quick) reportShop("Heo", ingested, full && ingested > 0, notes.join("; "));
   return ingested;
 }
 
@@ -1310,7 +1376,6 @@ async function fetchHeo(eanDict) {
 // The handle -> SKU cache (0 = not a Funko item) lets each run open only products it has not seen yet.
 const EW_CACHE_FILE = path.join(DATA_DIR, "elbenwald-products.json.gz");
 const EW_FUNKO_HANDLE_RE = /funko|(?:^|-)pop(?:-|$)|bitty/;
-const EW_OPEN_BUDGET_MS = 15 * 60 * 1000;
 
 function loadElbenwaldCache() {
   try {
@@ -1320,12 +1385,14 @@ function loadElbenwaldCache() {
   }
 }
 
-async function fetchElbenwald(eanDict, itemsMap) {
-  const cache = loadElbenwaldCache();
+async function fetchElbenwald(eanDict, itemsMap, prevCache = null) {
+  const cache = prevCache || loadElbenwaldCache();
+  const pacer = new ShopPacer(400, shopsUntil());
   const isFirstRead = cache.size === 0;
   const patchObj = {};
   const text = async (url) => {
-    const r = await fetchWithTimeout(url, {}, 20000);
+    const r = await pacer.fetch(url);
+    if (!r) throw new Error("time is over");
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.text();
   };
@@ -1334,14 +1401,13 @@ async function fetchElbenwald(eanDict, itemsMap) {
   try {
     const index = await text("https://elbenwald.de/sitemap.xml");
     const files = [...index.matchAll(/<loc>(https:\/\/elbenwald\.de\/sitemap_products[^<]+)<\/loc>/g)].map((m) => m[1].replace(/&amp;/g, "&"));
-    for (const file of files) {
+    for (const file of prevCache ? files.slice(-2) : files) { // new products are always in the last files
       const xml = await text(file);
       for (const m of xml.matchAll(/<loc>https:\/\/elbenwald\.de\/products\/([^<]+)<\/loc>/g)) handles.push(m[1]);
-      await sleep(250);
     }
   } catch (e) {
-    reportShop("Elbenwald", 0, false, `sitemap: ${e.message}`);
-    return { matched: 0, patchObj, cache: null };
+    if (!prevCache) reportShop("Elbenwald", 0, false, `sitemap: ${e.message}`);
+    return { matched: 0, patchObj, cache: prevCache };
   }
 
   const unseen = [];
@@ -1352,14 +1418,13 @@ async function fetchElbenwald(eanDict, itemsMap) {
   }
   // Hidden cards the shop already sells: re-read them, a stub like "Figur 5" may have got its real name
   const known = [];
-  for (const r of itemsMap.values()) {
+  for (const r of prevCache ? [] : itemsMap.values()) {
     if (!inScanRange(r.sku) || !isDb404Kind(r.kind) || r.kind === "went_live") continue;
     const url = eanDict.get(r.upc || calcUPC(r.sku))?.ewUrl;
     if (url) known.push(url.split("/products/")[1]);
   }
   const queue = [...new Set([...known, ...unseen])];
   const total = queue.length;
-  const until = Math.min(DEADLINE_MS, Date.now() + EW_OPEN_BUDGET_MS);
   let opened = 0;
   let gone = 0;
   let failed = 0;
@@ -1367,15 +1432,11 @@ async function fetchElbenwald(eanDict, itemsMap) {
 
   const worker = async () => {
     while (queue.length > 0 && !stop) {
-      if (Date.now() >= until) {
-        stop = "time limit, the rest goes to the next run";
-        break;
-      }
       const handle = queue.shift();
       try {
-        const r = await fetchWithTimeout(`https://elbenwald.de/products/${handle}.json`, {}, 12000);
-        if (r.status === 429 || r.status === 403) {
-          stop = `HTTP ${r.status}, the rest goes to the next run`;
+        const r = await pacer.fetch(`https://elbenwald.de/products/${handle}.json`, {}, 12000);
+        if (!r || r.status === 403) {
+          stop = `${r ? "HTTP 403" : "time is over"}, the rest goes to the next run`;
           break;
         }
         if (r.status === 404) {
@@ -1407,13 +1468,12 @@ async function fetchElbenwald(eanDict, itemsMap) {
       } catch (_) {
         failed++;
       }
-      await sleep(350);
     }
   };
   await Promise.all([worker(), worker(), worker()]);
 
   const inShop = Array.from(cache.values()).filter((sku) => sku > 0).length;
-  reportShop("Elbenwald", inShop, !stop && failed === 0, `products in sitemap=${handles.length}, opened ${opened} of ${total}, gone=${gone}, failed=${failed}${stop ? `, stopped by: ${stop}` : ""}`);
+  if (!prevCache) reportShop("Elbenwald", inShop, !stop && failed === 0, `products in sitemap=${handles.length}, opened ${opened} of ${total}, gone=${gone}, failed=${failed}, pauses after 429: ${pacer.pauses}${stop ? `, stopped by: ${stop}` : ""}`);
   return { matched: inShop, patchObj, cache };
 }
 
@@ -1508,7 +1568,9 @@ async function fetchIbsAlgolia(eanDict) {
       { query: "08896989", limit: 1000 },
       { query: "08896988", limit: 1000 },
       { query: "0199014", limit: 1000 },
-      { query: "Funko Pop Vinyl", limit: 1000 }
+      ...["Vinyl", "Marvel", "DC Comics", "Star Wars", "Disney", "Animation", "Movies", "Television", "Games", "Rocks", "Harry Potter", "Pokemon", "Keychain", "Bitty", "Deluxe", "Sports"].map(
+        (theme) => ({ query: `Funko Pop ${theme}`, limit: 1000 })
+      )
     ];
     const r = await fetchWithTimeout(
       `https://fbvfk8aigy-dsn.algolia.net/1/indexes/*/queries?x-algolia-api-key=${encodeURIComponent(
@@ -1560,7 +1622,7 @@ async function fetchIbsAlgolia(eanDict) {
   } catch (e) {
     error = e.message;
   }
-  reportShop("IBS", ingested, !error && !cut, error || found.join("; "));
+  reportShop("IBS", ingested, !error && !cut, error || `${cut ? "the shop gives only the newest 1000 per search; " : ""}${found.join("; ")}`);
   return ingested;
 }
 
@@ -1619,7 +1681,7 @@ export function parseDsModellismoProduct(p) {
   };
 }
 
-async function fetchDsModellismo(eanDict) {
+async function fetchDsModellismo(eanDict, quick = false) {
   const base = "https://www.dsmodellismo.it/wp-json/wc/store/v1/products?per_page=100&orderby=date&order=desc";
   const parse = (text) => {
     let rows = [];
@@ -1638,7 +1700,7 @@ async function fetchDsModellismo(eanDict) {
     ["DSModellismo Bitty", "&category=454", 10],
     ["DSModellismo others", "&category=476", 10]
   ]) {
-    const items = await readCatalogPages({ label, urlOf: (p) => `${base}${query}&page=${p}`, parse, maxPages, headers });
+    const items = await readCatalogPages({ label, urlOf: (p) => `${base}${query}&page=${p}`, parse, maxPages, headers, quick });
     for (const [upc, patch] of items) mergeEanDictEntry(eanDict, upc, patch);
     ingested += items.size;
   }
@@ -1707,7 +1769,7 @@ export function parsePokebreakCatalogHtml(html) {
   return results;
 }
 
-async function fetchPokebreak(eanDict) {
+async function fetchPokebreak(eanDict, quick = false) {
   let ingested = 0;
   for (const [section, maxPages] of [["predobjednavky", 15], ["funko", 80], ["funko-figurky-2", 120]]) {
     const items = await readCatalogPages({
@@ -1715,6 +1777,7 @@ async function fetchPokebreak(eanDict) {
       urlOf: (p) => `https://www.pokebreak.eu/${section}/${p === 1 ? "" : `strana-${p}/`}?order=-date`,
       parse: parsePokebreakCatalogHtml,
       maxPages,
+      quick,
       headers: { "Accept-Language": "cs-CZ,cs;q=0.9,en;q=0.8" }
     });
     for (const [upc, patch] of items) mergeEanDictEntry(eanDict, upc, patch);
@@ -2034,13 +2097,14 @@ export function parseInnelecListingHtml(html) {
   return results;
 }
 
-async function fetchInnelec(eanDict) {
+async function fetchInnelec(eanDict, quick = false) {
   const catalog = await readCatalogPages({
     label: "Innelec",
     urlOf: (p) => `https://www.innelec.com/fr_FR/marque/funko-uk-ltd?limit=120&sorting%5Brelease%5D=desc&page=${p}`,
     parse: (html) =>
       /just a moment\.\.\.|cf-browser-verification|challenge-platform/i.test(html.slice(0, 5000)) ? null : parseInnelecListingHtml(html),
     maxPages: 40,
+    quick,
     headers: { "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8" }
   });
   const allParsed = Array.from(catalog, ([upc, patch]) => ({ upc, patch }));
@@ -2173,7 +2237,8 @@ export function parseReflexshopProductHtml(html, url) {
   return { upc, patch };
 }
 
-export async function fetchReflexshop(eanDict) {
+const rxOpened = new Set();
+export async function fetchReflexshop(eanDict, quick = false) {
   const SITEMAP_GZ_URL = "https://reflexshop.hu/sitemap-reflexshop_hu-1.xml.gz";
   const headers = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -2219,7 +2284,8 @@ export async function fetchReflexshop(eanDict) {
   }
 
   // Reverse so newest URLs appended to sitemap are prioritized first
-  const targets = allUrls.slice().reverse().filter((u) => !readRxUrls.has(u)).slice(0, 1000);
+  const targets = allUrls.slice().reverse().filter((u) => !readRxUrls.has(u) && !rxOpened.has(u)).slice(0, 1000);
+  const pacer = new ShopPacer(150, shopsUntil());
 
   if (targets.length === 0) {
     console.log(`[RX] Sitemap checked (${allUrls.length} B2B URLs): 0 new URLs`);
@@ -2239,8 +2305,13 @@ export async function fetchReflexshop(eanDict) {
       if (i >= targets.length) break;
       const url = targets[i];
       try {
-        const res = await fetchWithTimeout(url, { headers }, 12000);
-        if (res.status === 403 || res.status === 429) {
+        const res = await pacer.fetch(url, { headers }, 12000);
+        if (!res) {
+          aborted = true;
+          break;
+        }
+        rxOpened.add(url);
+        if (res.status === 403) {
           consecutiveBlocks++;
           if (consecutiveBlocks >= 5) {
             aborted = true;
@@ -2266,14 +2337,13 @@ export async function fetchReflexshop(eanDict) {
       } catch (e) {
         bad[e.name] = (bad[e.name] || 0) + 1;
       }
-      await sleep(300);
     }
   }
 
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, targets.length) }, () => worker()));
   console.log(`[RX] Scanned ${Math.min(idx, targets.length)}/${targets.length} URLs (total B2B=${allUrls.length}), ingested=${ingested}`);
   const netErrors = Object.keys(bad).filter((k) => k !== "no Funko data" && k !== "404");
-  reportShop("Reflexshop", ingested, !aborted && netErrors.length === 0, `links in sitemap=${allUrls.length}, opened=${Math.min(idx, targets.length)}, no data: ${JSON.stringify(bad)}`);
+  if (!quick) reportShop("Reflexshop", ingested, !aborted && netErrors.length === 0, `links in sitemap=${allUrls.length}, opened=${Math.min(idx, targets.length)}, no data: ${JSON.stringify(bad)}`);
   return ingested;
 }
 
@@ -3954,10 +4024,35 @@ async function pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, o
   await onBulkDone(eanStats); // alerts for these are already out — keep them even if Elbenwald hangs
 
   if (SKIP_EAN) return { eanStats };
-  const ew = await fetchElbenwald(eanDict, itemsMap);
-  eanStats.ew = ew.matched;
-  await announceShopUpdates(Object.keys(ew.patchObj).map((upc) => itemsMap.get(upcToFunkoSku(upc))), { eanDict, isInitialBaseline, alertMgr });
-  return { eanStats, ewCache: ew.cache };
+  const tell = (records) => announceShopUpdates(records, { eanDict, isInitialBaseline, alertMgr });
+  const readElbenwald = async (cache) => {
+    const ew = await fetchElbenwald(eanDict, itemsMap, cache);
+    if (ew.matched) eanStats.ew = ew.matched;
+    await tell(Object.keys(ew.patchObj).map((upc) => itemsMap.get(upcToFunkoSku(upc))));
+    return ew.cache;
+  };
+  let ewCache = await readElbenwald(null);
+
+  // The full read is over: until the time is up keep looking at the newest pages, where new items appear
+  let rounds = 0;
+  while (Date.now() + 60 * 1000 < shopsUntil()) {
+    const startedAt = Date.now();
+    await Promise.all([
+      fetchPalletfly(eanDict, true),
+      fetchHeo(eanDict, true),
+      fetchDsModellismo(eanDict, true),
+      fetchReflexshop(eanDict, true),
+      fetchPokebreak(eanDict, true),
+      fetchInnelec(eanDict, true)
+    ]);
+    await tell(itemsMap.values());
+    ewCache = await readElbenwald(ewCache);
+    rounds++;
+    await onBulkDone(eanStats, ewCache);
+    await sleep(Math.max(0, Math.min(90 * 1000 - (Date.now() - startedAt), shopsUntil() - Date.now())));
+  }
+  console.log(`[RETAILERS] Repeat rounds over the newest items: ${rounds}`);
+  return { eanStats, ewCache };
 }
 
 async function runRetailerShard(base, shardSpec) {
@@ -3992,7 +4087,7 @@ async function runRetailerShard(base, shardSpec) {
     });
   };
 
-  const { eanStats, ewCache } = await pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, onBulkDone: (st) => save("bulk_done", st) });
+  const { eanStats, ewCache } = await pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, onBulkDone: (st, cache) => save("bulk_done", st, cache) });
   await save("completed", eanStats, ewCache);
   console.log(`[SHARD ${SHARD_ID}] Finished: retailers=${JSON.stringify(eanStats)}, changed entries=${Object.keys(eanDictPatch).length}, alerts=${alertMgr.alertsMap.size}`);
 }
