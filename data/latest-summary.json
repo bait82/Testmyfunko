@@ -1,41 +1,40 @@
 {
-  "finishedAt": "2026-12-28T19:03:28.366Z",
-  "finishedAtKzt": "29.12.2026 00:03 KZT",
-  "durationMin": 32,
-  "parallelShardsCompleted": 14,
+  "finishedAt": "2026-12-28T19:52:31.309Z",
+  "finishedAtKzt": "29.12.2026 00:52 KZT",
+  "durationMin": 21,
+  "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
   "range": [
-    91000,
+    88000,
     105000
   ],
-  "scannedFunkoSkus": 11165,
-  "scannedEuSkus": 1301,
+  "scannedFunkoSkus": 13672,
   "total429s": 0,
   "abortedBy403": false,
   "stoppedByDeadline": false,
   "eanStats": {
-    "pf": 598,
-    "heo": 1467,
-    "ds": 935,
-    "rx": 2,
+    "pf": 3982,
+    "heo": 2890,
+    "ds": 5895,
+    "rx": 32,
     "cs": 190,
-    "pb": 136,
+    "pb": 988,
     "mc": 1347,
-    "inn": 664,
+    "inn": 1944,
     "dk": 552,
-    "ew": 48,
+    "ew": 479,
     "kd": 3,
-    "ibs": 53
+    "ibs": 803
   },
   "dbTotals": {
-    "db404": 8730,
-    "withPhotos": 87,
-    "withExtra": 2540,
-    "plainOnly": 6084,
-    "limitedCount": 125,
-    "eanDecodedCount": 1060,
-    "eanDictSize": 4702
+    "db404": 9958,
+    "withPhotos": 117,
+    "withExtra": 2969,
+    "plainOnly": 6853,
+    "limitedCount": 145,
+    "eanDecodedCount": 1069,
+    "eanDictSize": 7333
   },
-  "alertsSentCount": 0,
+  "alertsSentCount": 40,
   "boxOnlyUpdatesCount": 0
 }
