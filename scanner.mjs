@@ -1090,12 +1090,20 @@ export function applyEanEntryToRecord(rec, entry) {
 }
 
 // ===================== FULL CATALOG READER =====================
+/** What each shop gave in this run: { items, complete, note }. Saved to latest-summary.json as "shops". */
+const shopReport = {};
+function reportShop(name, items, complete, note = "") {
+  shopReport[name] = { items, complete: Boolean(complete), note };
+  console.log(`[SHOP] ${name}: ${items} items, ${complete ? "read to the end" : "NOT complete"}${note ? ` (${note})` : ""}`);
+}
+
 /** Reads a shop catalog page by page to its end: stops when there is nothing new left, or when the shop asks to slow down. */
 export async function readCatalogPages({ label, urlOf, parse, maxPages, headers = {}, concurrency = 3, pauseMs = 400 }) {
   const byUpc = new Map();
   let pages = 0;
   let reason = "page limit";
   let batchesWithoutNew = 0;
+  let failedPages = 0;
   for (let first = 1; first <= maxPages; first += concurrency) {
     if (Date.now() >= DEADLINE_MS) {
       reason = "deadline";
@@ -1132,6 +1140,7 @@ export async function readCatalogPages({ label, urlOf, parse, maxPages, headers 
       byUpc.set(upc, patch);
       fresh++;
     }
+    failedPages += failed;
     if (blocked) {
       reason = `HTTP ${blocked}`;
       break;
@@ -1144,7 +1153,8 @@ export async function readCatalogPages({ label, urlOf, parse, maxPages, headers 
     }
     await sleep(pauseMs);
   }
-  console.log(`[CATALOG] ${label}: pages=${pages}, Funko items=${byUpc.size}, stopped by: ${reason}`);
+  if (failedPages > 0) reason += `, failed pages: ${failedPages}`;
+  reportShop(label, byUpc.size, reason === "end" && pages > 0, `pages=${pages}, stopped by: ${reason}`);
   return byUpc;
 }
 
@@ -1154,14 +1164,19 @@ async function fetchPalletfly(eanDict) {
   const baseUrl =
     "https://api.palletfly.com/filter_product_listings?wholesale=true&brands=FUNKO&page_size=200&showOutOfStock=true&catalog=wholesale&order_by=-id&format=json";
   let ingested = 0;
+  let reason = "page limit";
+  let retried = false;
 
   for (let p = 1; p <= maxPages; p++) {
     try {
       const r = await fetchWithTimeout(`${baseUrl}&page=${p}`, {}, 15000);
-      if (!r.ok) break;
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json();
       const rows = Array.isArray(j?.[0]) ? j[0] : [];
-      if (rows.length === 0) break;
+      if (rows.length === 0) {
+        reason = "end";
+        break;
+      }
       for (const row of rows) {
         const upc = normalizeBarcodeToUpc12(row.upc);
         if (!upc || (!upc.startsWith("889698") && !upc.startsWith("199014"))) continue;
@@ -1184,10 +1199,19 @@ async function fetchPalletfly(eanDict) {
         });
         ingested++;
       }
-    } catch (_) {
+      retried = false;
+    } catch (e) {
+      if (!retried) {
+        retried = true;
+        p--;
+        await sleep(3000);
+        continue;
+      }
+      reason = `page ${p}: ${e.message}`;
       break;
     }
   }
+  reportShop("Palletfly", ingested, reason === "end" && ingested > 0, reason);
   return ingested;
 }
 
@@ -1201,6 +1225,7 @@ async function fetchHeo(eanDict) {
   let ingested = 0;
   const finished = new Set(); // queries read to the end
   const firstArticle = new Map();
+  const notes = [];
 
   for (const q of queries) {
     if (finished.has(q.searchParams)) continue;
@@ -1220,12 +1245,19 @@ async function fetchHeo(eanDict) {
         },
         20000
       );
-      if (!r.ok) continue;
+      if (!r.ok) {
+        notes.push(`${q.searchParams}+${q.offset}: HTTP ${r.status}`);
+        continue;
+      }
       const j = await r.json();
       const arts = Array.isArray(j?.articles) ? j.articles : [];
+      notes.push(`${q.searchParams}+${q.offset}: ${arts.length}`);
       const head = JSON.stringify(arts[0]?.articleNumber ?? arts[0] ?? null);
       if (arts.length < q.limit || firstArticle.get(q.searchParams) === head) finished.add(q.searchParams);
-      if (q.offset > 0 && firstArticle.get(q.searchParams) === head) continue; // offset is ignored — same page again
+      if (q.offset > 0 && firstArticle.get(q.searchParams) === head) {
+        notes.push(`${q.searchParams}: offset ignored`);
+        continue;
+      }
       if (q.offset === 0) firstArticle.set(q.searchParams, head);
       for (const art of arts) {
         const fkCode = String(art.articleNumber || art.articleNumbers?.[0] || art.baseNumber || "").trim();
@@ -1265,8 +1297,12 @@ async function fetchHeo(eanDict) {
         });
         ingested++;
       }
-    } catch (_) {}
+    } catch (e) {
+      notes.push(`${q.searchParams}+${q.offset}: error ${e.message}`);
+    }
   }
+  const full = finished.size === 3 && !notes.some((n) => /HTTP|error|ignored/.test(n));
+  reportShop("Heo", ingested, full && ingested > 0, notes.join("; "));
   return ingested;
 }
 
@@ -1286,10 +1322,17 @@ async function fetchElbenwaldPrefixes(eanDict, itemsMap, targetSkusSet = null, m
   const list = Array.from(prefixes).slice(0, maxPrefixes);
   const seenHandles = new Set();
   let matched = 0;
+  let asked = 0;
+  let badAnswers = 0;
+  let stop = prefixes.size > maxPrefixes ? "search limit" : "end";
 
   for (const pref of list) {
-    if (Date.now() >= DEADLINE_MS) break;
+    if (Date.now() >= DEADLINE_MS) {
+      stop = "deadline";
+      break;
+    }
     await sleep(700);
+    asked++;
     try {
       const r = await fetchWithTimeout(
         `https://elbenwald.de/search/suggest.json?q=${encodeURIComponent(pref)}&resources[type]=product&resources[limit]=10`,
@@ -1298,9 +1341,13 @@ async function fetchElbenwaldPrefixes(eanDict, itemsMap, targetSkusSet = null, m
       );
       if (r.status === 429 || r.status === 403) {
         console.warn(`[EW] HTTP ${r.status} — stopping until the next run`);
+        stop = `HTTP ${r.status}`;
         break;
       }
-      if (!r.ok) continue;
+      if (!r.ok) {
+        badAnswers++;
+        continue;
+      }
       const j = await r.json();
       const prods = j?.resources?.results?.products || [];
       if (prods.length >= 10 && pref.length === 9) for (let d = 0; d <= 9; d++) list.push(`${pref}${d}`);
@@ -1310,7 +1357,10 @@ async function fetchElbenwaldPrefixes(eanDict, itemsMap, targetSkusSet = null, m
         seenHandles.add(handle);
         try {
           const rp = await fetchWithTimeout(`https://elbenwald.de/products/${encodeURIComponent(handle)}.json`, {}, 10000);
-          if (!rp.ok) continue;
+          if (!rp.ok) {
+            badAnswers++;
+            continue;
+          }
           const jp = await rp.json();
           const prod = jp?.product;
           if (!prod) continue;
@@ -1329,10 +1379,15 @@ async function fetchElbenwaldPrefixes(eanDict, itemsMap, targetSkusSet = null, m
           const merged = mergeEanDictEntry(eanDict, upc, patch);
           if (merged) patchObj[upc] = merged;
           matched++;
-        } catch (_) {}
+        } catch (_) {
+          badAnswers++;
+        }
       }
-    } catch (_) {}
+    } catch (_) {
+      badAnswers++;
+    }
   }
+  reportShop("Elbenwald", matched, stop === "end" && badAnswers === 0, `searches=${asked}, bad answers=${badAnswers}, stopped by: ${stop}`);
   return { matched, patchObj };
 }
 
@@ -1375,6 +1430,7 @@ function parseKnihyDobrovskyProductHtml(eanDict, html, pageUrl) {
 
 async function fetchKnihyDobrovsky(eanDict) {
   let ingested = 0;
+  const notes = [];
   const seenSlugs = new Set();
   for (const q of ["08896989", "Funko"]) {
     try {
@@ -1383,7 +1439,10 @@ async function fetchKnihyDobrovsky(eanDict) {
         { headers: { "Accept-Language": "cs-CZ,cs;q=0.9" } },
         15000
       );
-      if (!r.ok) continue;
+      if (!r.ok) {
+        notes.push(`search HTTP ${r.status}`);
+        continue;
+      }
       const html = await r.text();
       const links = [...new Set([...html.matchAll(/href="(\/(?:kniha|hra|figurka|darek|zbozi)\/[^"]*funko[^"]*)"/gi)].map((m) => m[1]))];
       for (const slug of links) {
@@ -1402,18 +1461,22 @@ async function fetchKnihyDobrovsky(eanDict) {
       if (parseKnihyDobrovskyProductHtml(eanDict, await rp.text(), url)) ingested++;
     } catch (_) {}
   }
+  reportShop("KnihyDobrovsky", ingested, false, [`first search page only, links=${seenSlugs.size}`, ...notes].join("; "));
   return ingested;
 }
 
 // 5. IBS + Algolia
 async function fetchIbsAlgolia(eanDict) {
   let ingested = 0;
+  let error = "";
+  let cut = false;
+  const found = [];
   try {
     const rKey = await fetchWithTimeout("https://www.ibs.it/algolia-search-config", {}, 12000);
-    if (!rKey.ok) return 0;
+    if (!rKey.ok) throw new Error(`key HTTP ${rKey.status}`);
     const jKey = await rKey.json();
     const apiKey = jKey?.apiKey;
-    if (!apiKey) return 0;
+    if (!apiKey) throw new Error("no search key");
 
     const queries = [
       { query: "08896989", limit: 1000 },
@@ -1441,9 +1504,11 @@ async function fetchIbsAlgolia(eanDict) {
       },
       15000
     );
-    if (!r.ok) return 0;
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const j = await r.json();
     for (const res of j?.results || []) {
+      found.push(`"${res.query}": ${res.hits?.length ?? 0} of ${res.nbHits ?? "?"}`);
+      if ((res.nbHits || 0) > (res.hits?.length || 0)) cut = true;
       for (const h of res?.hits || []) {
         const ean = String(h.ean || h.objectID || h.gtin || "").replace(/\D/g, "");
         if (!/^(?:0889698|889698|0199014|199014)\d{6}$/.test(ean)) continue;
@@ -1466,7 +1531,10 @@ async function fetchIbsAlgolia(eanDict) {
         ingested++;
       }
     }
-  } catch (_) {}
+  } catch (e) {
+    error = e.message;
+  }
+  reportShop("IBS", ingested, !error && !cut, error || found.join("; "));
   return ingested;
 }
 
@@ -1615,7 +1683,7 @@ export function parsePokebreakCatalogHtml(html) {
 
 async function fetchPokebreak(eanDict) {
   let ingested = 0;
-  for (const [section, maxPages] of [["predobjednavky", 15], ["funko", 80], ["funko-figurky-2", 60]]) {
+  for (const [section, maxPages] of [["predobjednavky", 15], ["funko", 80], ["funko-figurky-2", 120]]) {
     const items = await readCatalogPages({
       label: `Pokebreak ${section}`,
       urlOf: (p) => `https://www.pokebreak.eu/${section}/${p === 1 ? "" : `strana-${p}/`}?order=-date`,
@@ -1728,27 +1796,34 @@ export function parseMysteryCollectiveProducts(products) {
 async function fetchMysteryCollective(eanDict) {
   const allProducts = [];
   const MAX_PAGES = 30;
+  let stop = "page limit";
   for (let page = 1; page <= MAX_PAGES; page++) {
     try {
       const url = `https://mysterycollective.com/collections/funko/products.json?limit=250&page=${page}`;
       const r = await fetchWithTimeout(url, { headers: { Accept: "application/json" } }, 15000);
       if (!r.ok) {
-        console.warn(`[MC] Stopped at page ${page}: HTTP ${r.status}`);
+        stop = `page ${page}: HTTP ${r.status}`;
         break;
       }
       const text = await r.text();
       if (!text.trim().startsWith("{")) {
-        console.warn(`[MC] Stopped at page ${page}: non-JSON response`);
+        stop = `page ${page}: not JSON`;
         break;
       }
       const data = JSON.parse(text);
       const prods = Array.isArray(data?.products) ? data.products : [];
-      if (prods.length === 0) break;
+      if (prods.length === 0) {
+        stop = "end";
+        break;
+      }
       allProducts.push(...prods);
-      if (prods.length < 250) break;
+      if (prods.length < 250) {
+        stop = "end";
+        break;
+      }
       await sleep(1200);
     } catch (e) {
-      console.warn(`[MC] Error on page ${page}: ${e.message}`);
+      stop = `page ${page}: ${e.message}`;
       break;
     }
   }
@@ -1757,6 +1832,7 @@ async function fetchMysteryCollective(eanDict) {
     mergeEanDictEntry(eanDict, item.upc, item.patch);
     ingested++;
   }
+  reportShop("MysteryCollective", ingested, stop === "end" && ingested > 0, `products=${allProducts.length}, stopped by: ${stop}`);
   return ingested;
 }
 
@@ -2084,12 +2160,14 @@ export async function fetchReflexshop(eanDict) {
     const r = await fetchWithTimeout(SITEMAP_GZ_URL, { headers }, 30000);
     if (!r.ok) {
       console.warn(`[RX] Sitemap HTTP ${r.status}`);
+      reportShop("Reflexshop", 0, false, `sitemap HTTP ${r.status}`);
       return 0;
     }
     const buf = Buffer.from(await r.arrayBuffer());
     xmlText = buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b ? zlib.gunzipSync(buf).toString("utf8") : buf.toString("utf8");
   } catch (e) {
     console.warn(`[RX] Sitemap error: ${e.message}`);
+    reportShop("Reflexshop", 0, false, e.message);
     return 0;
   }
 
@@ -2127,6 +2205,7 @@ export async function fetchReflexshop(eanDict) {
   let ingested = 0;
   let consecutiveBlocks = 0;
   let aborted = false;
+  const bad = {};
 
   async function worker() {
     while (!aborted) {
@@ -2146,20 +2225,29 @@ export async function fetchReflexshop(eanDict) {
           continue;
         }
         consecutiveBlocks = 0;
-        if (!res.ok) continue;
+        if (!res.ok) {
+          bad[res.status] = (bad[res.status] || 0) + 1;
+          continue;
+        }
         const html = await res.text();
         const parsed = parseReflexshopProductHtml(html, url);
         if (parsed) {
           mergeEanDictEntry(eanDict, parsed.upc, parsed.patch);
           ingested++;
+        } else {
+          bad["no Funko data"] = (bad["no Funko data"] || 0) + 1;
         }
-      } catch (_) {}
+      } catch (e) {
+        bad[e.name] = (bad[e.name] || 0) + 1;
+      }
       await sleep(300);
     }
   }
 
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, targets.length) }, () => worker()));
   console.log(`[RX] Scanned ${Math.min(idx, targets.length)}/${targets.length} URLs (total B2B=${allUrls.length}), ingested=${ingested}`);
+  const netErrors = Object.keys(bad).filter((k) => k !== "no Funko data" && k !== "404");
+  reportShop("Reflexshop", ingested, !aborted && netErrors.length === 0, `links in sitemap=${allUrls.length}, opened=${Math.min(idx, targets.length)}, no data: ${JSON.stringify(bad)}`);
   return ingested;
 }
 
@@ -2316,12 +2404,14 @@ export async function fetchCoolshop(eanDict) {
   // Prefer English coolshop.co.uk; also scan coolshop.dk for any Nordic-only entries
   const domains = ["https://www.coolshop.co.uk", "https://www.coolshop.dk"];
   const byUpc = new Map();
+  const notes = [];
 
   for (const base of domains) {
     try {
       const idxRes = await fetchWithTimeout(`${base}/sitemap.xml`, { headers }, 15000);
       if (!idxRes.ok) {
         console.warn(`[CS] ${base} sitemap HTTP ${idxRes.status}`);
+        notes.push(`${base} HTTP ${idxRes.status}`);
         continue;
       }
       const idxText = await idxRes.text();
@@ -2329,14 +2419,19 @@ export async function fetchCoolshop(eanDict) {
         ? Array.from(idxText.matchAll(/<loc>([^<]+)<\/loc>/gi)).map((m) => m[1].trim().replace(/&amp;/g, "&"))
         : [`${base}/sitemap.xml`];
 
+      if (subUrls.length > 15) notes.push(`${base}: ${subUrls.length} sitemaps, read 15`);
       const xmlList = await Promise.all(
         subUrls.slice(0, 15).map(async (su) => {
           try {
             const r = await fetchWithTimeout(su, { headers }, 20000);
-            if (!r.ok) return "";
+            if (!r.ok) {
+              notes.push(`HTTP ${r.status}`);
+              return "";
+            }
             const buf = Buffer.from(await r.arrayBuffer());
             return buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b ? zlib.gunzipSync(buf).toString("utf8") : buf.toString("utf8");
-          } catch (_) {
+          } catch (e) {
+            notes.push(e.message);
             return "";
           }
         })
@@ -2355,6 +2450,7 @@ export async function fetchCoolshop(eanDict) {
       }
     } catch (e) {
       console.warn(`[CS] ${base} error: ${e.message}`);
+      notes.push(e.message);
     }
   }
 
@@ -2364,6 +2460,7 @@ export async function fetchCoolshop(eanDict) {
     ingested++;
   }
   console.log(`[CS] Coolshop sitemap parsed: ingested=${ingested} SKU-matched Funko entries`);
+  reportShop("Coolshop", ingested, notes.length === 0, notes.join("; "));
   return ingested;
 }
 
@@ -3798,6 +3895,7 @@ async function pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, o
     eanStats.mc = mc;
     eanStats.inn = inn;
     eanStats.dk = dk;
+    reportShop("Dobré-Knihy", dk, true, "file from the extension");
     eanStats.kd = kd;
     eanStats.ibs = ibs;
     console.log(`[RETAILERS] Bulk EAN done: PF=${pf}, Heo=${heo}, DS=${ds}, RX=${rx}, CS=${cs}, PB=${pb}, MC=${mc}, IN=${inn}, DK=${dk}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
@@ -3857,6 +3955,7 @@ async function runRetailerShard(base, shardSpec) {
       finishedAt: new Date().toISOString(),
       scannedCount: 0,
       eanStats,
+      shops: shopReport,
       eanDictPatch,
       historyEvents: alertMgr.historyEvents,
       overflowAlerts: alertMgr.overflowAlerts,
@@ -3967,6 +4066,7 @@ async function runMergeMode() {
   let any403 = false;
   let anyDeadline = false;
   let eanStats = {};
+  let shops = {};
   let totalAlerts = 0;
   const allNewHistory = [];
   const allBoxOnly = [];
@@ -3984,6 +4084,7 @@ async function runMergeMode() {
       if (sh.abortedBy403) any403 = true;
       if (sh.stoppedByDeadline) anyDeadline = true;
       if (sh.eanStats) eanStats = sh.eanStats;
+      if (sh.shops) shops = sh.shops;
       totalAlerts += sh.alertsCount || 0;
 
       if (sh.eanDictPatch && typeof sh.eanDictPatch === "object") {
@@ -4071,6 +4172,7 @@ async function runMergeMode() {
     abortedBy403: any403,
     stoppedByDeadline: anyDeadline,
     eanStats,
+    shops,
     dbTotals: {
       db404,
       withPhotos,
@@ -4174,6 +4276,7 @@ async function runSingleMode() {
     eanStats.mc = mc;
     eanStats.inn = inn;
     eanStats.dk = dk;
+    reportShop("Dobré-Knihy", dk, true, "file from the extension");
     eanStats.kd = kd;
     eanStats.ibs = ibs;
     for (const r of itemsMap.values()) {
