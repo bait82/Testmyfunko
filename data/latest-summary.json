@@ -1,7 +1,7 @@
 {
-  "finishedAt": "2026-12-28T20:50:31.893Z",
-  "finishedAtKzt": "29.12.2026 01:50 KZT",
-  "durationMin": 19,
+  "finishedAt": "2026-12-28T21:50:49.767Z",
+  "finishedAtKzt": "29.12.2026 02:50 KZT",
+  "durationMin": 20,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
   "range": [
@@ -18,13 +18,105 @@
     "ds": 5895,
     "rx": 32,
     "cs": 190,
-    "pb": 1381,
+    "pb": 1394,
     "mc": 1347,
-    "inn": 1931,
+    "inn": 1933,
     "dk": 552,
-    "ew": 600,
+    "ew": 60,
     "kd": 3,
     "ibs": 803
+  },
+  "shops": {
+    "Pokebreak predobjednavky": {
+      "items": 0,
+      "complete": true,
+      "note": "pages=6, stopped by: end"
+    },
+    "IBS": {
+      "items": 803,
+      "complete": false,
+      "note": "\"08896989\": 2 of 2; \"08896988\": 2 of 2; \"0199014\": 3 of 3; \"Funko Pop Vinyl\": 1000 of 3623"
+    },
+    "Heo": {
+      "items": 2884,
+      "complete": true,
+      "note": "Me57_FCoS+0: 1006; Me57_FPrO+0: 87; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 246"
+    },
+    "Coolshop": {
+      "items": 190,
+      "complete": true,
+      "note": ""
+    },
+    "MysteryCollective": {
+      "items": 1347,
+      "complete": true,
+      "note": "products=1705, stopped by: end"
+    },
+    "Palletfly": {
+      "items": 3982,
+      "complete": false,
+      "note": "page limit"
+    },
+    "KnihyDobrovsky": {
+      "items": 3,
+      "complete": false,
+      "note": "first search page only, links=12"
+    },
+    "Reflexshop": {
+      "items": 32,
+      "complete": true,
+      "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
+    },
+    "Innelec": {
+      "items": 1933,
+      "complete": true,
+      "note": "pages=19, stopped by: end"
+    },
+    "Pokebreak funko": {
+      "items": 697,
+      "complete": true,
+      "note": "pages=69, stopped by: end"
+    },
+    "DSModellismo preorders": {
+      "items": 1932,
+      "complete": true,
+      "note": "pages=24, stopped by: end"
+    },
+    "Pokebreak funko-figurky-2": {
+      "items": 697,
+      "complete": true,
+      "note": "pages=69, stopped by: end"
+    },
+    "DSModellismo Funko Pop": {
+      "items": 3700,
+      "complete": true,
+      "note": "pages=45, stopped by: end"
+    },
+    "DSModellismo Special": {
+      "items": 177,
+      "complete": true,
+      "note": "pages=6, stopped by: end"
+    },
+    "DSModellismo Bitty": {
+      "items": 31,
+      "complete": true,
+      "note": "pages=6, stopped by: end"
+    },
+    "DSModellismo others": {
+      "items": 55,
+      "complete": true,
+      "note": "pages=6, stopped by: end"
+    },
+    "Dobré-Knihy": {
+      "items": 552,
+      "complete": true,
+      "note": "file from the extension"
+    },
+    "Elbenwald": {
+      "items": 60,
+      "complete": false,
+      "note": "products in sitemap=37389, opened 60 of 4223, gone=0, failed=0, stopped by: HTTP 429, the rest goes to the next run"
+    }
   },
   "dbTotals": {
     "db404": 9958,
@@ -35,6 +127,6 @@
     "eanDecodedCount": 1070,
     "eanDictSize": 7342
   },
-  "alertsSentCount": 2,
+  "alertsSentCount": 0,
   "boxOnlyUpdatesCount": 0
 }
