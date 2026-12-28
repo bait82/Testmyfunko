@@ -1236,6 +1236,10 @@ async function fetchPalletfly(eanDict, quick = false) {
         reason = "time is over";
         break;
       }
+      if (r.status === 404 && p > 1) {
+        reason = "end"; // the page after the last one
+        break;
+      }
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json();
       const rows = Array.isArray(j?.[0]) ? j[0] : [];
