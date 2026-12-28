@@ -1306,89 +1306,115 @@ async function fetchHeo(eanDict) {
   return ingested;
 }
 
-// 3. Elbenwald (scoped strictly to targetSkusSet when running in shard mode!)
-async function fetchElbenwaldPrefixes(eanDict, itemsMap, targetSkusSet = null, maxPrefixes = 80) {
-  const prefixes = new Set();
-  const patchObj = {};
+// 3. Elbenwald: its search hides half of the shop and the Funko section hides announcements, but the sitemap lists every product.
+// The handle -> SKU cache (0 = not a Funko item) lets each run open only products it has not seen yet.
+const EW_CACHE_FILE = path.join(DATA_DIR, "elbenwald-products.json.gz");
+const EW_FUNKO_HANDLE_RE = /funko|(?:^|-)pop(?:-|$)|bitty/;
+const EW_OPEN_BUDGET_MS = 15 * 60 * 1000;
 
-  for (const r of itemsMap.values()) {
-    if (targetSkusSet && !targetSkusSet.has(r.sku)) continue;
-    if (!inScanRange(r.sku) || !isDb404Kind(r.kind) || r.kind === "went_live") continue;
-    if (normCleanText(r.name) || r.eanDecoded) continue;
-    const upc = r.upc || calcUPC(r.sku);
-    if (upc && upc.length >= 10) prefixes.add(upc.slice(0, 9));
+function loadElbenwaldCache() {
+  try {
+    return new Map(Object.entries(readGzipJson(EW_CACHE_FILE)));
+  } catch (_) {
+    return new Map();
+  }
+}
+
+async function fetchElbenwald(eanDict, itemsMap) {
+  const cache = loadElbenwaldCache();
+  const isFirstRead = cache.size === 0;
+  const patchObj = {};
+  const text = async (url) => {
+    const r = await fetchWithTimeout(url, {}, 20000);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.text();
+  };
+
+  let handles = [];
+  try {
+    const index = await text("https://elbenwald.de/sitemap.xml");
+    const files = [...index.matchAll(/<loc>(https:\/\/elbenwald\.de\/sitemap_products[^<]+)<\/loc>/g)].map((m) => m[1].replace(/&amp;/g, "&"));
+    for (const file of files) {
+      const xml = await text(file);
+      for (const m of xml.matchAll(/<loc>https:\/\/elbenwald\.de\/products\/([^<]+)<\/loc>/g)) handles.push(m[1]);
+      await sleep(250);
+    }
+  } catch (e) {
+    reportShop("Elbenwald", 0, false, `sitemap: ${e.message}`);
+    return { matched: 0, patchObj, cache: null };
   }
 
-  const list = Array.from(prefixes).slice(0, maxPrefixes);
-  const seenHandles = new Set();
-  let matched = 0;
-  let asked = 0;
-  let badAnswers = 0;
-  let stop = prefixes.size > maxPrefixes ? "search limit" : "end";
+  const unseen = [];
+  for (const h of handles.reverse()) {
+    if (cache.has(h)) continue;
+    if (isFirstRead && !EW_FUNKO_HANDLE_RE.test(h)) cache.set(h, 0);
+    else unseen.push(h);
+  }
+  // Hidden cards the shop already sells: re-read them, a stub like "Figur 5" may have got its real name
+  const known = [];
+  for (const r of itemsMap.values()) {
+    if (!inScanRange(r.sku) || !isDb404Kind(r.kind) || r.kind === "went_live") continue;
+    const url = eanDict.get(r.upc || calcUPC(r.sku))?.ewUrl;
+    if (url) known.push(url.split("/products/")[1]);
+  }
+  const queue = [...new Set([...known, ...unseen])];
+  const total = queue.length;
+  const until = Math.min(DEADLINE_MS, Date.now() + EW_OPEN_BUDGET_MS);
+  let opened = 0;
+  let gone = 0;
+  let failed = 0;
+  let stop = "";
 
-  for (const pref of list) {
-    if (Date.now() >= DEADLINE_MS) {
-      stop = "deadline";
-      break;
-    }
-    await sleep(700);
-    asked++;
-    try {
-      const r = await fetchWithTimeout(
-        `https://elbenwald.de/search/suggest.json?q=${encodeURIComponent(pref)}&resources[type]=product&resources[limit]=10`,
-        {},
-        10000
-      );
-      if (r.status === 429 || r.status === 403) {
-        console.warn(`[EW] HTTP ${r.status} — stopping until the next run`);
-        stop = `HTTP ${r.status}`;
+  const worker = async () => {
+    while (queue.length > 0 && !stop) {
+      if (Date.now() >= until) {
+        stop = "time limit, the rest goes to the next run";
         break;
       }
-      if (!r.ok) {
-        badAnswers++;
-        continue;
-      }
-      const j = await r.json();
-      const prods = j?.resources?.results?.products || [];
-      if (prods.length >= 10 && pref.length === 9) for (let d = 0; d <= 9; d++) list.push(`${pref}${d}`);
-      for (const p of prods) {
-        const handle = p.handle || (p.url ? p.url.split("/products/")[1]?.split("?")[0] : "");
-        if (!handle || seenHandles.has(handle)) continue;
-        seenHandles.add(handle);
-        try {
-          const rp = await fetchWithTimeout(`https://elbenwald.de/products/${encodeURIComponent(handle)}.json`, {}, 10000);
-          if (!rp.ok) {
-            badAnswers++;
-            continue;
-          }
-          const jp = await rp.json();
-          const prod = jp?.product;
-          if (!prod) continue;
-          const v = prod.variants?.[0] || {};
-          const upc = normalizeBarcodeToUpc12(v.barcode || "");
-          if (!upc || (!upc.startsWith("889698") && !upc.startsWith("199014"))) continue;
-          const patch = {
-            ewTitle: normCleanText(prod.title || ""),
-            ewPriceEur: v.price ? `${v.price} €` : "",
-            ewCreatedDate: prod.created_at ? String(prod.created_at).slice(0, 10) : "",
-            ewDescription: htmlToPlainText(prod.body_html || ""),
-            ewGrams: v.grams || null,
-            ewImageUrl: prod.image?.src || prod.images?.[0]?.src || "",
-            ewUrl: `https://elbenwald.de/products/${handle}`
-          };
-          const merged = mergeEanDictEntry(eanDict, upc, patch);
-          if (merged) patchObj[upc] = merged;
-          matched++;
-        } catch (_) {
-          badAnswers++;
+      const handle = queue.shift();
+      try {
+        const r = await fetchWithTimeout(`https://elbenwald.de/products/${handle}.json`, {}, 12000);
+        if (r.status === 429 || r.status === 403) {
+          stop = `HTTP ${r.status}, the rest goes to the next run`;
+          break;
         }
+        if (r.status === 404) {
+          gone++; // not cached: the page may come back
+        } else if (!r.ok) {
+          failed++;
+        } else {
+          const prod = (await r.json())?.product;
+          let sku = 0;
+          for (const v of prod?.variants || []) {
+            const upc = normalizeBarcodeToUpc12(v.barcode || "");
+            const vSku = upc ? upcToFunkoSku(upc) : null;
+            if (!vSku) continue;
+            sku = vSku;
+            if (!inScanRange(vSku)) continue;
+            patchObj[upc] = mergeEanDictEntry(eanDict, upc, {
+              ewTitle: normCleanText(prod.title || ""),
+              ewPriceEur: v.price ? `${v.price} €` : "",
+              ewCreatedDate: prod.created_at ? String(prod.created_at).slice(0, 10) : "",
+              ewDescription: htmlToPlainText(prod.body_html || ""),
+              ewGrams: v.grams || null,
+              ewImageUrl: prod.image?.src || prod.images?.[0]?.src || "",
+              ewUrl: `https://elbenwald.de/products/${handle}`
+            });
+          }
+          cache.set(handle, sku);
+          opened++;
+        }
+      } catch (_) {
+        failed++;
       }
-    } catch (_) {
-      badAnswers++;
+      await sleep(350);
     }
-  }
-  reportShop("Elbenwald", matched, stop === "end" && badAnswers === 0, `searches=${asked}, bad answers=${badAnswers}, stopped by: ${stop}`);
-  return { matched, patchObj };
+  };
+  await Promise.all([worker(), worker(), worker()]);
+
+  const inShop = Array.from(cache.values()).filter((sku) => sku > 0).length;
+  reportShop("Elbenwald", inShop, !stop && failed === 0, `products in sitemap=${handles.length}, opened ${opened} of ${total}, gone=${gone}, failed=${failed}${stop ? `, stopped by: ${stop}` : ""}`);
+  return { matched: inShop, patchObj, cache };
 }
 
 // 4. KnihyDobrovsky
@@ -3868,6 +3894,28 @@ export function formatRetailerDigest(updates) {
   ].join("\n");
 }
 
+/** Puts shop data on the cards and tells about it: one by one, or in a single message when there is a lot. */
+async function announceShopUpdates(records, { eanDict, isInitialBaseline, alertMgr }) {
+  const updates = [];
+  for (const r of records) {
+    if (!r || !inScanRange(r.sku) || !isDb404Kind(r.kind) || r.kind === "went_live") continue;
+    const upc = r.upc || calcUPC(r.sku);
+    const entry = upc ? eanDict.get(upc) : null;
+    if (!entry) continue;
+    const res = applyEanEntryToRecord(r, entry);
+    if (res.changed) updates.push({ r, res });
+  }
+  if (isInitialBaseline || updates.length === 0) return;
+  if (updates.length <= RETAILER_DIGEST_FROM) {
+    for (const { r, res } of updates) alertMgr.registerAlert(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
+    return;
+  }
+  for (const { r, res } of updates) {
+    alertMgr.historyEvents.push(buildHistoryEntry(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false));
+  }
+  await sendTelegramText(formatRetailerDigest(updates), true);
+}
+
 async function pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, onBulkDone }) {
   const eanStats = { pf: 0, heo: 0, ds: 0, rx: 0, cs: 0, pb: 0, mc: 0, inn: 0, dk: 0, ew: 0, kd: 0, ibs: 0 };
 
@@ -3900,36 +3948,16 @@ async function pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, o
     eanStats.ibs = ibs;
     console.log(`[RETAILERS] Bulk EAN done: PF=${pf}, Heo=${heo}, DS=${ds}, RX=${rx}, CS=${cs}, PB=${pb}, MC=${mc}, IN=${inn}, DK=${dk}, KD=${kd}, IBS=${ibs}, Dict=${eanDict.size}`);
 
-    const updates = [];
-    for (const r of itemsMap.values()) {
-      if (!inScanRange(r.sku) || !isDb404Kind(r.kind) || r.kind === "went_live") continue;
-      const upc = r.upc || calcUPC(r.sku);
-      const entry = upc ? eanDict.get(upc) : null;
-      if (!entry) continue;
-      const res = applyEanEntryToRecord(r, entry);
-      if (res.changed) updates.push({ r, res });
-    }
-    if (!isInitialBaseline && updates.length <= RETAILER_DIGEST_FROM) {
-      for (const { r, res } of updates) alertMgr.registerAlert(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
-    } else if (!isInitialBaseline) {
-      for (const { r, res } of updates) {
-        alertMgr.historyEvents.push(buildHistoryEntry(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false));
-      }
-      await sendTelegramText(formatRetailerDigest(updates), true);
-    }
+    await announceShopUpdates(itemsMap.values(), { eanDict, isInitialBaseline, alertMgr });
   }
 
   await onBulkDone(eanStats); // alerts for these are already out — keep them even if Elbenwald hangs
 
-  const ew = SKIP_EAN ? { matched: 0 } : await fetchElbenwaldPrefixes(eanDict, itemsMap, null, 600);
+  if (SKIP_EAN) return { eanStats };
+  const ew = await fetchElbenwald(eanDict, itemsMap);
   eanStats.ew = ew.matched;
-  for (const upc of Object.keys(ew.patchObj || {})) {
-    const r = itemsMap.get(upcToFunkoSku(upc));
-    if (!r || !inScanRange(r.sku) || !isDb404Kind(r.kind) || r.kind === "went_live") continue;
-    const res = applyEanEntryToRecord(r, eanDict.get(upc));
-    if (res.changed && !isInitialBaseline) alertMgr.registerAlert(r.sku, "ean_unlocked", r, res.notes, res.changes, res.newImages, false);
-  }
-  return eanStats;
+  await announceShopUpdates(Object.keys(ew.patchObj).map((upc) => itemsMap.get(upcToFunkoSku(upc))), { eanDict, isInitialBaseline, alertMgr });
+  return { eanStats, ewCache: ew.cache };
 }
 
 async function runRetailerShard(base, shardSpec) {
@@ -3943,7 +3971,7 @@ async function runRetailerShard(base, shardSpec) {
 
   // No updatedItems here: merge applies the patch on top of the fresh Funko data from the other threads
   const eanDictPatch = {};
-  const save = async (reason, eanStats) => {
+  const save = async (reason, eanStats, ewCache = null) => {
     await alertMgr.drain();
     for (const [upc, v] of eanDict) if (before.get(upc) !== JSON.stringify(v)) eanDictPatch[upc] = v;
     if (DRY_RUN) return;
@@ -3956,6 +3984,7 @@ async function runRetailerShard(base, shardSpec) {
       scannedCount: 0,
       eanStats,
       shops: shopReport,
+      ewCache: ewCache ? Object.fromEntries(ewCache) : null,
       eanDictPatch,
       historyEvents: alertMgr.historyEvents,
       overflowAlerts: alertMgr.overflowAlerts,
@@ -3963,8 +3992,8 @@ async function runRetailerShard(base, shardSpec) {
     });
   };
 
-  const eanStats = await pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, onBulkDone: (st) => save("bulk_done", st) });
-  await save("completed", eanStats);
+  const { eanStats, ewCache } = await pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, onBulkDone: (st) => save("bulk_done", st) });
+  await save("completed", eanStats, ewCache);
   console.log(`[SHARD ${SHARD_ID}] Finished: retailers=${JSON.stringify(eanStats)}, changed entries=${Object.keys(eanDictPatch).length}, alerts=${alertMgr.alertsMap.size}`);
 }
 
@@ -4067,6 +4096,7 @@ async function runMergeMode() {
   let anyDeadline = false;
   let eanStats = {};
   let shops = {};
+  let ewCache = null;
   let totalAlerts = 0;
   const allNewHistory = [];
   const allBoxOnly = [];
@@ -4085,6 +4115,7 @@ async function runMergeMode() {
       if (sh.stoppedByDeadline) anyDeadline = true;
       if (sh.eanStats) eanStats = sh.eanStats;
       if (sh.shops) shops = sh.shops;
+      if (sh.ewCache) ewCache = sh.ewCache;
       totalAlerts += sh.alertsCount || 0;
 
       if (sh.eanDictPatch && typeof sh.eanDictPatch === "object") {
@@ -4188,6 +4219,7 @@ async function runMergeMode() {
 
   if (!DRY_RUN) {
     saveState(itemsMap, eanDict, summaryObj);
+    if (ewCache) writeGzipJson(EW_CACHE_FILE, ewCache);
     saveHistoryEvents(prevHistoryEvents, isInitialBaseline ? [] : allNewHistory);
   }
 
@@ -4311,7 +4343,7 @@ async function runSingleMode() {
   });
 
   if (!SKIP_EAN && Date.now() < DEADLINE_MS) {
-    const ewRes = await fetchElbenwaldPrefixes(eanDict, itemsMap, new Set(fullQueue));
+    const ewRes = await fetchElbenwald(eanDict, itemsMap);
     eanStats.ew = ewRes.matched;
   }
 
