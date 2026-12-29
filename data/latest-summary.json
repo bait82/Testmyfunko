@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2026-12-29T01:52:03.531Z",
-  "finishedAtKzt": "29.12.2026 06:52 KZT",
+  "finishedAt": "2026-12-29T02:52:32.503Z",
+  "finishedAtKzt": "29.12.2026 07:52 KZT",
   "durationMin": 21,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
@@ -20,22 +20,22 @@
     "cs": 190,
     "pb": 1394,
     "mc": 1347,
-    "inn": 2675,
+    "inn": 2671,
     "dk": 552,
-    "ew": 3114,
+    "ew": 3688,
     "kd": 0,
     "ibs": 6673
   },
   "shops": {
-    "Heo": {
-      "items": 2883,
-      "complete": true,
-      "note": "Me57_FCoS+0: 1005; Me57_FPrO+0: 87; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 246"
-    },
     "Pokebreak predobjednavky": {
       "items": 0,
       "complete": true,
       "note": "pages=6, stopped by: end"
+    },
+    "Heo": {
+      "items": 2883,
+      "complete": true,
+      "note": "Me57_FCoS+0: 1005; Me57_FPrO+0: 87; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 246"
     },
     "IBS": {
       "items": 6673,
@@ -68,7 +68,7 @@
       "note": "pages=69, stopped by: end"
     },
     "Innelec": {
-      "items": 2675,
+      "items": 2671,
       "complete": true,
       "note": "pages=27, stopped by: end"
     },
@@ -113,19 +113,19 @@
       "note": "file from the extension"
     },
     "Elbenwald": {
-      "items": 3114,
+      "items": 3688,
       "complete": false,
-      "note": "products in sitemap=37389, opened 990 of 1827, gone=0, failed=0, pauses after 429: 6, stopped by: time is over, the rest goes to the next run"
+      "note": "products in sitemap=37356, opened 818 of 1028, gone=0, failed=0, pauses after 429: 6, stopped by: time is over, the rest goes to the next run"
     }
   },
   "dbTotals": {
     "db404": 9958,
     "withPhotos": 117,
-    "withExtra": 2971,
-    "plainOnly": 6851,
+    "withExtra": 2972,
+    "plainOnly": 6850,
     "limitedCount": 145,
-    "eanDecodedCount": 1072,
-    "eanDictSize": 11350
+    "eanDecodedCount": 1073,
+    "eanDictSize": 11353
   },
   "alertsSentCount": 1,
   "boxOnlyUpdatesCount": 0
