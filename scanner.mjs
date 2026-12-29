@@ -1149,6 +1149,8 @@ class ShopPacer {
 }
 const shopsUntil = () => Math.min(DEADLINE_MS, RUN_STARTED_AT + SHOPS_WORK_MIN * 60 * 1000);
 
+const refusedHosts = new Set(); // answered 403 in this run
+
 /** What each shop gave in this run: { items, complete, note }. Saved to latest-summary.json as "shops". */
 const shopReport = {};
 function reportShop(name, items, complete, note = "") {
@@ -1157,8 +1159,10 @@ function reportShop(name, items, complete, note = "") {
 }
 
 /** Reads a shop catalog page by page to its end: stops when there is nothing new left, or when the shop asks to slow down. */
-export async function readCatalogPages({ label, urlOf, parse, maxPages, headers = {}, concurrency = 3, pauseMs = 130, quick = false }) {
-  if (quick) maxPages = Math.min(maxPages, concurrency);
+export async function readCatalogPages({ label, urlOf, parse, maxPages, headers = {}, concurrency = 3, pauseMs = 500, quick = false }) {
+  const host = new URL(urlOf(1)).host;
+  if (quick) maxPages = 1;
+  if (quick && refusedHosts.has(host)) return new Map(); // the shop said no: leave it alone until the next run
   const pacer = new ShopPacer(pauseMs, shopsUntil());
   const byUpc = new Map();
   let pages = 0;
@@ -1203,6 +1207,7 @@ export async function readCatalogPages({ label, urlOf, parse, maxPages, headers 
     }
     failedPages += failed;
     if (blocked) {
+      if (blocked === "HTTP 403") refusedHosts.add(host);
       reason = blocked;
       break;
     }
@@ -1785,21 +1790,20 @@ export function parsePokebreakCatalogHtml(html) {
   return results;
 }
 
-async function fetchPokebreak(eanDict, quick = false) {
-  let ingested = 0;
-  for (const [section, maxPages] of [["predobjednavky", 15], ["funko", 80], ["funko-figurky-2", 120]]) {
-    const items = await readCatalogPages({
-      label: `Pokebreak ${section}`,
-      urlOf: (p) => `https://www.pokebreak.eu/${section}/${p === 1 ? "" : `strana-${p}/`}?order=-date`,
-      parse: parsePokebreakCatalogHtml,
-      maxPages,
-      quick,
-      headers: { "Accept-Language": "cs-CZ,cs;q=0.9,en;q=0.8" }
-    });
-    for (const [upc, patch] of items) mergeEanDictEntry(eanDict, upc, patch);
-    ingested += items.size;
-  }
-  return ingested;
+// robots.txt closes sorted lists ("?order"), so pages come in the shop's own order.
+// One section only: "funko-figurky-2" repeats it item for item, and "predobjednavky" has no Funko
+async function fetchPokebreak(eanDict) {
+  const items = await readCatalogPages({
+    label: "Pokebreak",
+    urlOf: (p) => `https://www.pokebreak.eu/funko/${p === 1 ? "" : `strana-${p}/`}`,
+    parse: parsePokebreakCatalogHtml,
+    maxPages: 120,
+    concurrency: 1,
+    pauseMs: 1000,
+    headers: { "Accept-Language": "cs-CZ,cs;q=0.9,en;q=0.8" }
+  });
+  for (const [upc, patch] of items) mergeEanDictEntry(eanDict, upc, patch);
+  return items.size;
 }
 
 // 9. MysteryCollective.com (US Shopify store — EE Distribution single figures only, wholesale cases filtered out!)
@@ -4058,14 +4062,13 @@ async function pollRetailers({ eanDict, itemsMap, isInitialBaseline, alertMgr, o
       fetchHeo(eanDict, true),
       fetchDsModellismo(eanDict, true),
       fetchReflexshop(eanDict, true),
-      fetchPokebreak(eanDict, true),
       fetchInnelec(eanDict, true)
     ]);
     await tell(itemsMap.values());
     ewCache = await readElbenwald(ewCache);
     rounds++;
     await onBulkDone(eanStats, ewCache);
-    await sleep(Math.max(0, Math.min(90 * 1000 - (Date.now() - startedAt), shopsUntil() - Date.now())));
+    await sleep(Math.max(0, Math.min(3 * 60 * 1000 - (Date.now() - startedAt), shopsUntil() - Date.now())));
   }
   console.log(`[RETAILERS] Repeat rounds over the newest items: ${rounds}`);
   return { eanStats, ewCache };
