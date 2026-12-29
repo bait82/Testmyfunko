@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2026-12-29T00:51:51.362Z",
-  "finishedAtKzt": "29.12.2026 05:51 KZT",
+  "finishedAt": "2026-12-29T01:52:03.531Z",
+  "finishedAtKzt": "29.12.2026 06:52 KZT",
   "durationMin": 21,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
@@ -16,17 +16,22 @@
     "pf": 7063,
     "heo": 2883,
     "ds": 5895,
-    "rx": 0,
+    "rx": 32,
     "cs": 190,
     "pb": 1394,
     "mc": 1347,
-    "inn": 2677,
+    "inn": 2675,
     "dk": 552,
-    "ew": 2355,
+    "ew": 3114,
     "kd": 0,
     "ibs": 6673
   },
   "shops": {
+    "Heo": {
+      "items": 2883,
+      "complete": true,
+      "note": "Me57_FCoS+0: 1005; Me57_FPrO+0: 87; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 246"
+    },
     "Pokebreak predobjednavky": {
       "items": 0,
       "complete": true,
@@ -42,38 +47,28 @@
       "complete": true,
       "note": "products in sitemap=153035, Funko links=0, failed=0"
     },
-    "Heo": {
-      "items": 2883,
+    "MysteryCollective": {
+      "items": 1347,
       "complete": true,
-      "note": "Me57_FCoS+0: 1005; Me57_FPrO+0: 87; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 246"
+      "note": "products=1705, stopped by: end"
     },
     "Coolshop": {
       "items": 190,
       "complete": true,
       "note": ""
     },
-    "MysteryCollective": {
-      "items": 1347,
-      "complete": true,
-      "note": "products=1705, stopped by: end"
-    },
     "Reflexshop": {
-      "items": 0,
-      "complete": false,
-      "note": "fetch failed"
+      "items": 32,
+      "complete": true,
+      "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
     },
     "Pokebreak funko": {
       "items": 697,
       "complete": true,
       "note": "pages=69, stopped by: end"
     },
-    "Palletfly": {
-      "items": 7063,
-      "complete": true,
-      "note": "stopped by: end"
-    },
     "Innelec": {
-      "items": 2677,
+      "items": 2675,
       "complete": true,
       "note": "pages=27, stopped by: end"
     },
@@ -81,6 +76,11 @@
       "items": 1932,
       "complete": true,
       "note": "pages=24, stopped by: end"
+    },
+    "Palletfly": {
+      "items": 7063,
+      "complete": true,
+      "note": "stopped by: end"
     },
     "Pokebreak funko-figurky-2": {
       "items": 697,
@@ -113,9 +113,9 @@
       "note": "file from the extension"
     },
     "Elbenwald": {
-      "items": 2355,
+      "items": 3114,
       "complete": false,
-      "note": "products in sitemap=37389, opened 980 of 2632, gone=0, failed=0, pauses after 429: 6, stopped by: time is over, the rest goes to the next run"
+      "note": "products in sitemap=37389, opened 990 of 1827, gone=0, failed=0, pauses after 429: 6, stopped by: time is over, the rest goes to the next run"
     }
   },
   "dbTotals": {
@@ -124,8 +124,8 @@
     "withExtra": 2971,
     "plainOnly": 6851,
     "limitedCount": 145,
-    "eanDecodedCount": 1071,
-    "eanDictSize": 11342
+    "eanDecodedCount": 1072,
+    "eanDictSize": 11350
   },
   "alertsSentCount": 1,
   "boxOnlyUpdatesCount": 0
