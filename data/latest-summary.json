@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2026-12-29T06:52:37.261Z",
-  "finishedAtKzt": "29.12.2026 11:52 KZT",
+  "finishedAt": "2026-12-29T07:51:59.609Z",
+  "finishedAtKzt": "29.12.2026 12:51 KZT",
   "durationMin": 21,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
@@ -16,26 +16,21 @@
     "pf": 7063,
     "heo": 2881,
     "ds": 5902,
-    "rx": 0,
+    "rx": 32,
     "cs": 190,
-    "pb": 0,
+    "pb": 697,
     "mc": 1347,
-    "inn": 1932,
+    "inn": 1933,
     "dk": 552,
     "ew": 3879,
     "kd": 0,
-    "ibs": 6658
+    "ibs": 6656
   },
   "shops": {
-    "Pokebreak": {
-      "items": 0,
-      "complete": false,
-      "note": "pages=0, stopped by: HTTP 403"
-    },
     "IBS": {
-      "items": 6658,
+      "items": 6656,
       "complete": false,
-      "note": "the shop gives only the newest 1000 per search; \"08896989\": 2 of 2; \"08896988\": 2 of 2; \"0199014\": 3 of 3; \"Funko Pop Vinyl\": 1000 of 3625; \"Funko Pop Marvel\": 829 of 829; \"Funko Pop DC Comics\": 242 of 242; \"Funko Pop Star Wars\": 509 of 509; \"Funko Pop Disney\": 811 of 811; \"Funko Pop Animation\": 842 of 842; \"Funko Pop Movies\": 1000 of 5796; \"Funko Pop Television\": 463 of 463; \"Funko Pop Games\": 540 of 540; \"Funko Pop Rocks\": 891 of 891; \"Funko Pop Harry Potter\": 184 of 184; \"Funko Pop Pokemon\": 129 of 129; \"Funko Pop Keychain\": 394 of 394; \"Funko Pop Bitty\": 223 of 223; \"Funko Pop Deluxe\": 184 of 184; \"Funko Pop Sports\": 21 of 21"
+      "note": "the shop gives only the newest 1000 per search; \"08896989\": 2 of 2; \"08896988\": 2 of 2; \"0199014\": 3 of 3; \"Funko Pop Vinyl\": 1000 of 3623; \"Funko Pop Marvel\": 830 of 830; \"Funko Pop DC Comics\": 242 of 242; \"Funko Pop Star Wars\": 509 of 509; \"Funko Pop Disney\": 811 of 811; \"Funko Pop Animation\": 841 of 841; \"Funko Pop Movies\": 1000 of 5794; \"Funko Pop Television\": 462 of 462; \"Funko Pop Games\": 540 of 540; \"Funko Pop Rocks\": 891 of 891; \"Funko Pop Harry Potter\": 184 of 184; \"Funko Pop Pokemon\": 129 of 129; \"Funko Pop Keychain\": 394 of 394; \"Funko Pop Bitty\": 221 of 221; \"Funko Pop Deluxe\": 184 of 184; \"Funko Pop Sports\": 23 of 23"
     },
     "KnihyDobrovsky": {
       "items": 0,
@@ -58,12 +53,12 @@
       "note": "products=1705, stopped by: end"
     },
     "Reflexshop": {
-      "items": 0,
-      "complete": false,
-      "note": "fetch failed"
+      "items": 32,
+      "complete": true,
+      "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
     },
     "Innelec": {
-      "items": 1932,
+      "items": 1933,
       "complete": true,
       "note": "pages=19, stopped by: end"
     },
@@ -76,6 +71,11 @@
       "items": 1938,
       "complete": true,
       "note": "pages=24, stopped by: end"
+    },
+    "Pokebreak": {
+      "items": 697,
+      "complete": true,
+      "note": "pages=64, stopped by: end"
     },
     "DSModellismo Funko Pop": {
       "items": 3701,
@@ -105,7 +105,7 @@
     "Elbenwald": {
       "items": 3879,
       "complete": true,
-      "note": "products in sitemap=37355, opened 186 of 186, gone=0, failed=0, pauses after 429: 4"
+      "note": "products in sitemap=37355, opened 186 of 186, gone=0, failed=0, pauses after 429: 5"
     }
   },
   "dbTotals": {
@@ -118,5 +118,5 @@
     "eanDictSize": 11358
   },
   "alertsSentCount": 0,
-  "boxOnlyUpdatesCount": 0
+  "boxOnlyUpdatesCount": 1
 }
