@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2026-12-30T01:52:11.415Z",
-  "finishedAtKzt": "30.12.2026 06:52 KZT",
+  "finishedAt": "2026-12-30T02:52:28.061Z",
+  "finishedAtKzt": "30.12.2026 07:52 KZT",
   "durationMin": 21,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
@@ -18,24 +18,19 @@
     "ds": 5897,
     "rx": 0,
     "cs": 192,
-    "pb": 0,
+    "pb": 697,
     "mc": 1347,
-    "inn": 2694,
+    "inn": 2687,
     "dk": 552,
-    "ew": 3882,
+    "ew": 3884,
     "kd": 0,
-    "ibs": 6658
+    "ibs": 0
   },
   "shops": {
-    "Pokebreak": {
+    "IBS": {
       "items": 0,
       "complete": false,
-      "note": "pages=0, stopped by: HTTP 403"
-    },
-    "IBS": {
-      "items": 6658,
-      "complete": false,
-      "note": "the shop gives only the newest 1000 per search; \"08896989\": 2 of 2; \"08896988\": 2 of 2; \"0199014\": 3 of 3; \"Funko Pop Vinyl\": 1000 of 3625; \"Funko Pop Marvel\": 828 of 828; \"Funko Pop DC Comics\": 242 of 242; \"Funko Pop Star Wars\": 509 of 509; \"Funko Pop Disney\": 811 of 811; \"Funko Pop Animation\": 842 of 842; \"Funko Pop Movies\": 1000 of 5796; \"Funko Pop Television\": 463 of 463; \"Funko Pop Games\": 540 of 540; \"Funko Pop Rocks\": 891 of 891; \"Funko Pop Harry Potter\": 184 of 184; \"Funko Pop Pokemon\": 129 of 129; \"Funko Pop Keychain\": 394 of 394; \"Funko Pop Bitty\": 222 of 222; \"Funko Pop Deluxe\": 184 of 184; \"Funko Pop Sports\": 23 of 23"
+      "note": "key HTTP 403"
     },
     "Heo": {
       "items": 2889,
@@ -62,20 +57,25 @@
       "complete": false,
       "note": "fetch failed"
     },
+    "Palletfly": {
+      "items": 7063,
+      "complete": true,
+      "note": "stopped by: end"
+    },
+    "Innelec": {
+      "items": 2687,
+      "complete": true,
+      "note": "pages=27, stopped by: end"
+    },
     "DSModellismo preorders": {
       "items": 1946,
       "complete": true,
       "note": "pages=24, stopped by: end"
     },
-    "Innelec": {
-      "items": 2694,
+    "Pokebreak": {
+      "items": 697,
       "complete": true,
-      "note": "pages=27, stopped by: end"
-    },
-    "Palletfly": {
-      "items": 7063,
-      "complete": true,
-      "note": "stopped by: end"
+      "note": "pages=64, stopped by: end"
     },
     "DSModellismo Funko Pop": {
       "items": 3689,
@@ -103,9 +103,9 @@
       "note": "file from the extension"
     },
     "Elbenwald": {
-      "items": 3882,
+      "items": 3884,
       "complete": true,
-      "note": "products in sitemap=37377, opened 186 of 186, gone=0, failed=0, pauses after 429: 5"
+      "note": "products in sitemap=37364, opened 211 of 211, gone=0, failed=0, pauses after 429: 4"
     }
   },
   "dbTotals": {
