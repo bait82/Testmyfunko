@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2026-12-30T13:51:20.660Z",
-  "finishedAtKzt": "30.12.2026 18:51 KZT",
+  "finishedAt": "2026-12-30T14:51:30.028Z",
+  "finishedAtKzt": "30.12.2026 19:51 KZT",
   "durationMin": 20,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
@@ -14,7 +14,7 @@
   "stoppedByDeadline": false,
   "eanStats": {
     "pf": 7063,
-    "heo": 2914,
+    "heo": 2915,
     "ds": 5907,
     "rx": 32,
     "cs": 192,
@@ -24,18 +24,18 @@
     "dk": 552,
     "ew": 3884,
     "kd": 0,
-    "ibs": 6632
+    "ibs": 6633
   },
   "shops": {
     "IBS": {
-      "items": 6632,
+      "items": 6633,
       "complete": false,
-      "note": "the shop gives only the newest 1000 per search; \"08896989\": 2 of 2; \"08896988\": 2 of 2; \"0199014\": 2 of 2; \"Funko Pop Vinyl\": 1000 of 3604; \"Funko Pop Marvel\": 820 of 820; \"Funko Pop DC Comics\": 241 of 241; \"Funko Pop Star Wars\": 505 of 505; \"Funko Pop Disney\": 810 of 810; \"Funko Pop Animation\": 841 of 841; \"Funko Pop Movies\": 1000 of 5760; \"Funko Pop Television\": 462 of 462; \"Funko Pop Games\": 538 of 538; \"Funko Pop Rocks\": 886 of 886; \"Funko Pop Harry Potter\": 183 of 183; \"Funko Pop Pokemon\": 126 of 126; \"Funko Pop Keychain\": 393 of 393; \"Funko Pop Bitty\": 221 of 221; \"Funko Pop Deluxe\": 181 of 181; \"Funko Pop Sports\": 21 of 21"
+      "note": "the shop gives only the newest 1000 per search; \"08896989\": 2 of 2; \"08896988\": 2 of 2; \"0199014\": 2 of 2; \"Funko Pop Vinyl\": 1000 of 3603; \"Funko Pop Marvel\": 821 of 821; \"Funko Pop DC Comics\": 241 of 241; \"Funko Pop Star Wars\": 505 of 505; \"Funko Pop Disney\": 810 of 810; \"Funko Pop Animation\": 841 of 841; \"Funko Pop Movies\": 1000 of 5760; \"Funko Pop Television\": 462 of 462; \"Funko Pop Games\": 538 of 538; \"Funko Pop Rocks\": 890 of 890; \"Funko Pop Harry Potter\": 183 of 183; \"Funko Pop Pokemon\": 126 of 126; \"Funko Pop Keychain\": 393 of 393; \"Funko Pop Bitty\": 221 of 221; \"Funko Pop Deluxe\": 181 of 181; \"Funko Pop Sports\": 21 of 21"
     },
     "Heo": {
-      "items": 2914,
+      "items": 2915,
       "complete": true,
-      "note": "Me57_FCoS+0: 1032; Me57_FPrO+0: 93; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 244"
+      "note": "Me57_FCoS+0: 1034; Me57_FPrO+0: 93; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 243"
     },
     "KnihyDobrovsky": {
       "items": 0,
@@ -62,15 +62,15 @@
       "complete": true,
       "note": "pages=19, stopped by: end"
     },
-    "DSModellismo preorders": {
-      "items": 1954,
-      "complete": true,
-      "note": "pages=24, stopped by: end"
-    },
     "Palletfly": {
       "items": 7063,
       "complete": true,
       "note": "stopped by: end"
+    },
+    "DSModellismo preorders": {
+      "items": 1954,
+      "complete": true,
+      "note": "pages=24, stopped by: end"
     },
     "Pokebreak": {
       "items": 697,
@@ -105,7 +105,7 @@
     "Elbenwald": {
       "items": 3884,
       "complete": true,
-      "note": "products in sitemap=37379, opened 189 of 189, gone=0, failed=0, pauses after 429: 3"
+      "note": "products in sitemap=37376, opened 187 of 187, gone=0, failed=0, pauses after 429: 4"
     }
   },
   "dbTotals": {
