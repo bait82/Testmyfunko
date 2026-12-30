@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2026-12-30T03:51:34.126Z",
-  "finishedAtKzt": "30.12.2026 08:51 KZT",
+  "finishedAt": "2026-12-30T04:51:40.252Z",
+  "finishedAtKzt": "30.12.2026 09:51 KZT",
   "durationMin": 20,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
@@ -20,27 +20,22 @@
     "cs": 192,
     "pb": 697,
     "mc": 1347,
-    "inn": 1941,
+    "inn": 1947,
     "dk": 552,
     "ew": 3884,
     "kd": 0,
-    "ibs": 6629
+    "ibs": 6651
   },
   "shops": {
     "IBS": {
-      "items": 6629,
+      "items": 6651,
       "complete": false,
-      "note": "the shop gives only the newest 1000 per search; \"08896989\": 2 of 2; \"08896988\": 2 of 2; \"0199014\": 2 of 2; \"Funko Pop Vinyl\": 1000 of 3605; \"Funko Pop Marvel\": 818 of 818; \"Funko Pop DC Comics\": 241 of 241; \"Funko Pop Star Wars\": 505 of 505; \"Funko Pop Disney\": 810 of 810; \"Funko Pop Animation\": 841 of 841; \"Funko Pop Movies\": 1000 of 5761; \"Funko Pop Television\": 462 of 462; \"Funko Pop Games\": 537 of 537; \"Funko Pop Rocks\": 886 of 886; \"Funko Pop Harry Potter\": 183 of 183; \"Funko Pop Pokemon\": 126 of 126; \"Funko Pop Keychain\": 393 of 393; \"Funko Pop Bitty\": 221 of 221; \"Funko Pop Deluxe\": 181 of 181; \"Funko Pop Sports\": 24 of 24"
+      "note": "the shop gives only the newest 1000 per search; \"08896989\": 2 of 2; \"08896988\": 2 of 2; \"0199014\": 2 of 2; \"Funko Pop Vinyl\": 1000 of 3605; \"Funko Pop Marvel\": 821 of 821; \"Funko Pop DC Comics\": 241 of 241; \"Funko Pop Star Wars\": 505 of 505; \"Funko Pop Disney\": 810 of 810; \"Funko Pop Animation\": 841 of 841; \"Funko Pop Movies\": 1000 of 5761; \"Funko Pop Television\": 462 of 462; \"Funko Pop Games\": 538 of 538; \"Funko Pop Rocks\": 890 of 890; \"Funko Pop Harry Potter\": 183 of 183; \"Funko Pop Pokemon\": 126 of 126; \"Funko Pop Keychain\": 393 of 393; \"Funko Pop Bitty\": 221 of 221; \"Funko Pop Deluxe\": 181 of 181; \"Funko Pop Sports\": 34 of 34"
     },
     "Heo": {
       "items": 2892,
       "complete": true,
       "note": "Me57_FCoS+0: 1021; Me57_FPrO+0: 87; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 239"
-    },
-    "KnihyDobrovsky": {
-      "items": 0,
-      "complete": true,
-      "note": "products in sitemap=153027, Funko links=0, failed=0"
     },
     "Coolshop": {
       "items": 192,
@@ -52,25 +47,30 @@
       "complete": true,
       "note": "products=1705, stopped by: end"
     },
+    "KnihyDobrovsky": {
+      "items": 0,
+      "complete": true,
+      "note": "products in sitemap=153027, Funko links=0, failed=0"
+    },
     "Reflexshop": {
       "items": 32,
       "complete": true,
       "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
     },
     "Innelec": {
-      "items": 1941,
+      "items": 1947,
       "complete": true,
       "note": "pages=19, stopped by: end"
-    },
-    "DSModellismo preorders": {
-      "items": 1946,
-      "complete": true,
-      "note": "pages=24, stopped by: end"
     },
     "Palletfly": {
       "items": 7063,
       "complete": true,
       "note": "stopped by: end"
+    },
+    "DSModellismo preorders": {
+      "items": 1946,
+      "complete": true,
+      "note": "pages=24, stopped by: end"
     },
     "Pokebreak": {
       "items": 697,
@@ -105,7 +105,7 @@
     "Elbenwald": {
       "items": 3884,
       "complete": true,
-      "note": "products in sitemap=37369, opened 186 of 186, gone=0, failed=0, pauses after 429: 4"
+      "note": "products in sitemap=37365, opened 186 of 186, gone=0, failed=0, pauses after 429: 4"
     }
   },
   "dbTotals": {
@@ -115,7 +115,7 @@
     "plainOnly": 6850,
     "limitedCount": 145,
     "eanDecodedCount": 1073,
-    "eanDictSize": 11360
+    "eanDictSize": 11367
   },
   "alertsSentCount": 0,
   "boxOnlyUpdatesCount": 0
