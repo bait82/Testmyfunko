@@ -1,7 +1,7 @@
 {
-  "finishedAt": "2026-12-30T21:51:22.183Z",
-  "finishedAtKzt": "31.12.2026 02:51 KZT",
-  "durationMin": 20,
+  "finishedAt": "2026-12-30T22:51:48.512Z",
+  "finishedAtKzt": "31.12.2026 03:51 KZT",
+  "durationMin": 21,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
   "range": [
@@ -15,23 +15,18 @@
   "eanStats": {
     "pf": 7063,
     "heo": 2916,
-    "ds": 0,
+    "ds": 5910,
     "rx": 32,
     "cs": 192,
-    "pb": 0,
+    "pb": 697,
     "mc": 1351,
-    "inn": 1939,
+    "inn": 1938,
     "dk": 552,
     "ew": 3884,
     "kd": 0,
     "ibs": 6633
   },
   "shops": {
-    "Pokebreak": {
-      "items": 0,
-      "complete": false,
-      "note": "pages=0, stopped by: HTTP 403"
-    },
     "Heo": {
       "items": 2916,
       "complete": true,
@@ -62,13 +57,8 @@
       "complete": true,
       "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
     },
-    "DSModellismo preorders": {
-      "items": 0,
-      "complete": false,
-      "note": "pages=0, stopped by: page limit, failed pages: 45"
-    },
     "Innelec": {
-      "items": 1939,
+      "items": 1938,
       "complete": true,
       "note": "pages=19, stopped by: end"
     },
@@ -77,25 +67,35 @@
       "complete": true,
       "note": "stopped by: end"
     },
+    "DSModellismo preorders": {
+      "items": 1959,
+      "complete": true,
+      "note": "pages=24, stopped by: end"
+    },
+    "Pokebreak": {
+      "items": 697,
+      "complete": true,
+      "note": "pages=64, stopped by: end"
+    },
     "DSModellismo Funko Pop": {
-      "items": 0,
-      "complete": false,
-      "note": "pages=0, stopped by: page limit, failed pages: 60"
+      "items": 3689,
+      "complete": true,
+      "note": "pages=45, stopped by: end"
     },
     "DSModellismo Special": {
-      "items": 0,
-      "complete": false,
-      "note": "pages=0, stopped by: page limit, failed pages: 10"
+      "items": 176,
+      "complete": true,
+      "note": "pages=6, stopped by: end"
     },
     "DSModellismo Bitty": {
-      "items": 0,
-      "complete": false,
-      "note": "pages=0, stopped by: page limit, failed pages: 10"
+      "items": 31,
+      "complete": true,
+      "note": "pages=6, stopped by: end"
     },
     "DSModellismo others": {
-      "items": 0,
-      "complete": false,
-      "note": "pages=0, stopped by: page limit, failed pages: 10"
+      "items": 55,
+      "complete": true,
+      "note": "pages=6, stopped by: end"
     },
     "Dobré-Knihy": {
       "items": 552,
