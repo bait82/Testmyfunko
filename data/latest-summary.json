@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2026-12-30T22:51:48.512Z",
-  "finishedAtKzt": "31.12.2026 03:51 KZT",
+  "finishedAt": "2026-12-30T23:51:52.688Z",
+  "finishedAtKzt": "31.12.2026 04:51 KZT",
   "durationMin": 21,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
@@ -20,7 +20,7 @@
     "cs": 192,
     "pb": 697,
     "mc": 1351,
-    "inn": 1938,
+    "inn": 1933,
     "dk": 552,
     "ew": 3884,
     "kd": 0,
@@ -42,15 +42,15 @@
       "complete": true,
       "note": "products in sitemap=153035, Funko links=0, failed=0"
     },
-    "Coolshop": {
-      "items": 192,
-      "complete": true,
-      "note": ""
-    },
     "MysteryCollective": {
       "items": 1351,
       "complete": true,
       "note": "products=1709, stopped by: end"
+    },
+    "Coolshop": {
+      "items": 192,
+      "complete": true,
+      "note": ""
     },
     "Reflexshop": {
       "items": 32,
@@ -58,7 +58,7 @@
       "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
     },
     "Innelec": {
-      "items": 1938,
+      "items": 1933,
       "complete": true,
       "note": "pages=19, stopped by: end"
     },
