@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2026-12-29T23:51:40.937Z",
-  "finishedAtKzt": "30.12.2026 04:51 KZT",
+  "finishedAt": "2026-12-30T00:51:32.964Z",
+  "finishedAtKzt": "30.12.2026 05:51 KZT",
   "durationMin": 20,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
@@ -18,15 +18,20 @@
     "ds": 5897,
     "rx": 32,
     "cs": 192,
-    "pb": 697,
+    "pb": 0,
     "mc": 1347,
-    "inn": 1940,
+    "inn": 2687,
     "dk": 552,
     "ew": 3882,
     "kd": 0,
     "ibs": 6657
   },
   "shops": {
+    "Pokebreak": {
+      "items": 0,
+      "complete": false,
+      "note": "pages=0, stopped by: HTTP 403"
+    },
     "Heo": {
       "items": 2889,
       "complete": true,
@@ -57,25 +62,20 @@
       "complete": true,
       "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
     },
-    "Innelec": {
-      "items": 1940,
-      "complete": true,
-      "note": "pages=19, stopped by: end"
-    },
-    "DSModellismo preorders": {
-      "items": 1946,
-      "complete": true,
-      "note": "pages=24, stopped by: end"
-    },
     "Palletfly": {
       "items": 7063,
       "complete": true,
       "note": "stopped by: end"
     },
-    "Pokebreak": {
-      "items": 697,
+    "Innelec": {
+      "items": 2687,
       "complete": true,
-      "note": "pages=64, stopped by: end"
+      "note": "pages=27, stopped by: end"
+    },
+    "DSModellismo preorders": {
+      "items": 1946,
+      "complete": true,
+      "note": "pages=24, stopped by: end"
     },
     "DSModellismo Funko Pop": {
       "items": 3689,
@@ -115,7 +115,7 @@
     "plainOnly": 6850,
     "limitedCount": 145,
     "eanDecodedCount": 1073,
-    "eanDictSize": 11358
+    "eanDictSize": 11360
   },
   "alertsSentCount": 0,
   "boxOnlyUpdatesCount": 0
