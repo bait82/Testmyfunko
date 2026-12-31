@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2026-12-31T05:51:29.424Z",
-  "finishedAtKzt": "31.12.2026 10:51 KZT",
+  "finishedAt": "2026-12-31T06:51:47.291Z",
+  "finishedAtKzt": "31.12.2026 11:51 KZT",
   "durationMin": 20,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
@@ -15,12 +15,12 @@
   "eanStats": {
     "pf": 7063,
     "heo": 2920,
-    "ds": 5910,
+    "ds": 5915,
     "rx": 32,
     "cs": 192,
     "pb": 697,
     "mc": 1351,
-    "inn": 1939,
+    "inn": 1937,
     "dk": 552,
     "ew": 3885,
     "kd": 0,
@@ -57,18 +57,18 @@
       "complete": true,
       "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
     },
+    "Innelec": {
+      "items": 1937,
+      "complete": true,
+      "note": "pages=19, stopped by: end"
+    },
     "Palletfly": {
       "items": 7063,
       "complete": true,
       "note": "stopped by: end"
     },
-    "Innelec": {
-      "items": 1939,
-      "complete": true,
-      "note": "pages=19, stopped by: end"
-    },
     "DSModellismo preorders": {
-      "items": 1959,
+      "items": 1963,
       "complete": true,
       "note": "pages=24, stopped by: end"
     },
@@ -78,7 +78,7 @@
       "note": "pages=64, stopped by: end"
     },
     "DSModellismo Funko Pop": {
-      "items": 3689,
+      "items": 3690,
       "complete": true,
       "note": "pages=45, stopped by: end"
     },
