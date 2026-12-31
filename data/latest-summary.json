@@ -1,7 +1,7 @@
 {
-  "finishedAt": "2026-12-31T18:51:45.680Z",
-  "finishedAtKzt": "31.12.2026 23:51 KZT",
-  "durationMin": 21,
+  "finishedAt": "2026-12-31T19:51:19.651Z",
+  "finishedAtKzt": "01.01.2027 00:51 KZT",
+  "durationMin": 20,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
   "range": [
@@ -20,22 +20,17 @@
     "cs": 192,
     "pb": 697,
     "mc": 1352,
-    "inn": 1942,
+    "inn": 1933,
     "dk": 552,
     "ew": 3885,
     "kd": 0,
-    "ibs": 6635
+    "ibs": 0
   },
   "shops": {
     "Heo": {
       "items": 2920,
       "complete": true,
       "note": "Me57_FCoS+0: 1042; Me57_FPrO+0: 93; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 240"
-    },
-    "IBS": {
-      "items": 6635,
-      "complete": false,
-      "note": "the shop gives only the newest 1000 per search; \"08896989\": 2 of 2; \"08896988\": 2 of 2; \"0199014\": 2 of 2; \"Funko Pop Vinyl\": 1000 of 3599; \"Funko Pop Marvel\": 814 of 814; \"Funko Pop DC Comics\": 242 of 242; \"Funko Pop Star Wars\": 505 of 505; \"Funko Pop Disney\": 813 of 813; \"Funko Pop Animation\": 841 of 841; \"Funko Pop Movies\": 1000 of 5758; \"Funko Pop Television\": 462 of 462; \"Funko Pop Games\": 542 of 542; \"Funko Pop Rocks\": 889 of 889; \"Funko Pop Harry Potter\": 183 of 183; \"Funko Pop Pokemon\": 126 of 126; \"Funko Pop Keychain\": 392 of 392; \"Funko Pop Bitty\": 221 of 221; \"Funko Pop Deluxe\": 181 of 181; \"Funko Pop Sports\": 21 of 21"
     },
     "KnihyDobrovsky": {
       "items": 0,
@@ -52,25 +47,30 @@
       "complete": true,
       "note": "products=1710, stopped by: end"
     },
+    "IBS": {
+      "items": 0,
+      "complete": false,
+      "note": "The operation was aborted due to timeout"
+    },
     "Reflexshop": {
       "items": 32,
       "complete": true,
       "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
     },
     "Innelec": {
-      "items": 1942,
+      "items": 1933,
       "complete": true,
       "note": "pages=19, stopped by: end"
-    },
-    "DSModellismo preorders": {
-      "items": 1961,
-      "complete": true,
-      "note": "pages=24, stopped by: end"
     },
     "Palletfly": {
       "items": 7063,
       "complete": true,
       "note": "stopped by: end"
+    },
+    "DSModellismo preorders": {
+      "items": 1961,
+      "complete": true,
+      "note": "pages=24, stopped by: end"
     },
     "Pokebreak": {
       "items": 697,
