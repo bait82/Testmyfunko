@@ -1,7 +1,7 @@
 {
-  "finishedAt": "2026-12-31T02:51:49.459Z",
-  "finishedAtKzt": "31.12.2026 07:51 KZT",
-  "durationMin": 21,
+  "finishedAt": "2026-12-31T03:51:30.965Z",
+  "finishedAtKzt": "31.12.2026 08:51 KZT",
+  "durationMin": 20,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
   "range": [
@@ -14,28 +14,23 @@
   "stoppedByDeadline": false,
   "eanStats": {
     "pf": 7063,
-    "heo": 2916,
+    "heo": 2920,
     "ds": 5910,
-    "rx": 0,
+    "rx": 32,
     "cs": 192,
     "pb": 697,
     "mc": 1351,
-    "inn": 2666,
+    "inn": 1936,
     "dk": 552,
     "ew": 3885,
     "kd": 0,
     "ibs": 6621
   },
   "shops": {
-    "Reflexshop": {
-      "items": 0,
-      "complete": false,
-      "note": "fetch failed"
-    },
     "Heo": {
-      "items": 2916,
+      "items": 2920,
       "complete": true,
-      "note": "Me57_FCoS+0: 1037; Me57_FPrO+0: 93; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 241"
+      "note": "Me57_FCoS+0: 1041; Me57_FPrO+0: 93; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 241"
     },
     "IBS": {
       "items": 6621,
@@ -57,15 +52,20 @@
       "complete": true,
       "note": "products=1709, stopped by: end"
     },
+    "Reflexshop": {
+      "items": 32,
+      "complete": true,
+      "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
+    },
+    "Innelec": {
+      "items": 1936,
+      "complete": true,
+      "note": "pages=19, stopped by: end"
+    },
     "Palletfly": {
       "items": 7063,
       "complete": true,
       "note": "stopped by: end"
-    },
-    "Innelec": {
-      "items": 2666,
-      "complete": true,
-      "note": "pages=27, stopped by: end"
     },
     "DSModellismo preorders": {
       "items": 1959,
@@ -105,7 +105,7 @@
     "Elbenwald": {
       "items": 3885,
       "complete": true,
-      "note": "products in sitemap=37366, opened 197 of 197, gone=0, failed=0, pauses after 429: 4"
+      "note": "products in sitemap=37376, opened 186 of 186, gone=0, failed=0, pauses after 429: 4"
     }
   },
   "dbTotals": {
