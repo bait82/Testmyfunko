@@ -1,7 +1,7 @@
 {
-  "finishedAt": "2026-12-31T04:52:07.938Z",
-  "finishedAtKzt": "31.12.2026 09:52 KZT",
-  "durationMin": 21,
+  "finishedAt": "2026-12-31T05:51:29.424Z",
+  "finishedAtKzt": "31.12.2026 10:51 KZT",
+  "durationMin": 20,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
   "range": [
@@ -20,17 +20,17 @@
     "cs": 192,
     "pb": 697,
     "mc": 1351,
-    "inn": 1941,
+    "inn": 1939,
     "dk": 552,
     "ew": 3885,
     "kd": 0,
-    "ibs": 6625
+    "ibs": 6626
   },
   "shops": {
     "IBS": {
-      "items": 6625,
+      "items": 6626,
       "complete": false,
-      "note": "the shop gives only the newest 1000 per search; \"08896989\": 2 of 2; \"08896988\": 2 of 2; \"0199014\": 2 of 2; \"Funko Pop Vinyl\": 1000 of 3586; \"Funko Pop Marvel\": 812 of 812; \"Funko Pop DC Comics\": 240 of 240; \"Funko Pop Star Wars\": 504 of 504; \"Funko Pop Disney\": 809 of 809; \"Funko Pop Animation\": 839 of 839; \"Funko Pop Movies\": 1000 of 5730; \"Funko Pop Television\": 462 of 462; \"Funko Pop Games\": 543 of 543; \"Funko Pop Rocks\": 892 of 892; \"Funko Pop Harry Potter\": 183 of 183; \"Funko Pop Pokemon\": 125 of 125; \"Funko Pop Keychain\": 392 of 392; \"Funko Pop Bitty\": 221 of 221; \"Funko Pop Deluxe\": 181 of 181; \"Funko Pop Sports\": 21 of 21"
+      "note": "the shop gives only the newest 1000 per search; \"08896989\": 2 of 2; \"08896988\": 2 of 2; \"0199014\": 2 of 2; \"Funko Pop Vinyl\": 1000 of 3585; \"Funko Pop Marvel\": 812 of 812; \"Funko Pop DC Comics\": 240 of 240; \"Funko Pop Star Wars\": 504 of 504; \"Funko Pop Disney\": 809 of 809; \"Funko Pop Animation\": 839 of 839; \"Funko Pop Movies\": 1000 of 5730; \"Funko Pop Television\": 462 of 462; \"Funko Pop Games\": 543 of 543; \"Funko Pop Rocks\": 890 of 890; \"Funko Pop Harry Potter\": 183 of 183; \"Funko Pop Pokemon\": 125 of 125; \"Funko Pop Keychain\": 392 of 392; \"Funko Pop Bitty\": 221 of 221; \"Funko Pop Deluxe\": 181 of 181; \"Funko Pop Sports\": 21 of 21"
     },
     "Heo": {
       "items": 2920,
@@ -57,15 +57,15 @@
       "complete": true,
       "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
     },
-    "Innelec": {
-      "items": 1941,
-      "complete": true,
-      "note": "pages=19, stopped by: end"
-    },
     "Palletfly": {
       "items": 7063,
       "complete": true,
       "note": "stopped by: end"
+    },
+    "Innelec": {
+      "items": 1939,
+      "complete": true,
+      "note": "pages=19, stopped by: end"
     },
     "DSModellismo preorders": {
       "items": 1959,
@@ -105,7 +105,7 @@
     "Elbenwald": {
       "items": 3885,
       "complete": true,
-      "note": "products in sitemap=37376, opened 186 of 186, gone=0, failed=0, pauses after 429: 4"
+      "note": "products in sitemap=37366, opened 186 of 186, gone=0, failed=0, pauses after 429: 4"
     }
   },
   "dbTotals": {
