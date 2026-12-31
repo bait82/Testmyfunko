@@ -1,7 +1,7 @@
 {
-  "finishedAt": "2026-12-31T17:51:54.114Z",
-  "finishedAtKzt": "31.12.2026 22:51 KZT",
-  "durationMin": 20,
+  "finishedAt": "2026-12-31T18:51:45.680Z",
+  "finishedAtKzt": "31.12.2026 23:51 KZT",
+  "durationMin": 21,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
   "range": [
@@ -20,7 +20,7 @@
     "cs": 192,
     "pb": 697,
     "mc": 1352,
-    "inn": 1937,
+    "inn": 1942,
     "dk": 552,
     "ew": 3885,
     "kd": 0,
@@ -58,19 +58,19 @@
       "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
     },
     "Innelec": {
-      "items": 1937,
+      "items": 1942,
       "complete": true,
       "note": "pages=19, stopped by: end"
-    },
-    "Palletfly": {
-      "items": 7063,
-      "complete": true,
-      "note": "stopped by: end"
     },
     "DSModellismo preorders": {
       "items": 1961,
       "complete": true,
       "note": "pages=24, stopped by: end"
+    },
+    "Palletfly": {
+      "items": 7063,
+      "complete": true,
+      "note": "stopped by: end"
     },
     "Pokebreak": {
       "items": 697,
@@ -105,7 +105,7 @@
     "Elbenwald": {
       "items": 3885,
       "complete": true,
-      "note": "products in sitemap=37367, opened 186 of 186, gone=0, failed=0, pauses after 429: 4"
+      "note": "products in sitemap=37367, opened 186 of 186, gone=0, failed=0, pauses after 429: 3"
     }
   },
   "dbTotals": {
