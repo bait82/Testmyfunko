@@ -1,7 +1,7 @@
 {
-  "finishedAt": "2026-12-31T00:51:21.023Z",
-  "finishedAtKzt": "31.12.2026 05:51 KZT",
-  "durationMin": 20,
+  "finishedAt": "2026-12-31T01:52:03.049Z",
+  "finishedAtKzt": "31.12.2026 06:52 KZT",
+  "durationMin": 21,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
   "range": [
@@ -20,7 +20,7 @@
     "cs": 192,
     "pb": 697,
     "mc": 1351,
-    "inn": 2665,
+    "inn": 2683,
     "dk": 552,
     "ew": 3884,
     "kd": 0,
@@ -63,7 +63,7 @@
       "note": "stopped by: end"
     },
     "Innelec": {
-      "items": 2665,
+      "items": 2683,
       "complete": true,
       "note": "pages=27, stopped by: end"
     },
@@ -105,7 +105,7 @@
     "Elbenwald": {
       "items": 3884,
       "complete": true,
-      "note": "products in sitemap=37383, opened 186 of 186, gone=0, failed=0, pauses after 429: 3"
+      "note": "products in sitemap=37383, opened 186 of 186, gone=0, failed=0, pauses after 429: 4"
     }
   },
   "dbTotals": {
