@@ -1,7 +1,7 @@
 {
-  "finishedAt": "2027-01-01T21:51:51.864Z",
-  "finishedAtKzt": "02.01.2027 02:51 KZT",
-  "durationMin": 21,
+  "finishedAt": "2027-01-01T22:51:30.350Z",
+  "finishedAtKzt": "02.01.2027 03:51 KZT",
+  "durationMin": 20,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
   "range": [
@@ -17,10 +17,10 @@
     "heo": 2920,
     "ds": 5914,
     "rx": 32,
-    "cs": 192,
+    "cs": 191,
     "pb": 697,
     "mc": 1371,
-    "inn": 1933,
+    "inn": 1930,
     "dk": 552,
     "ew": 3887,
     "kd": 0,
@@ -43,7 +43,7 @@
       "note": "products in sitemap=153078, Funko links=0, failed=0"
     },
     "Coolshop": {
-      "items": 192,
+      "items": 191,
       "complete": true,
       "note": ""
     },
@@ -58,19 +58,19 @@
       "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
     },
     "Innelec": {
-      "items": 1933,
+      "items": 1930,
       "complete": true,
       "note": "pages=19, stopped by: end"
-    },
-    "Palletfly": {
-      "items": 7063,
-      "complete": true,
-      "note": "stopped by: end"
     },
     "DSModellismo preorders": {
       "items": 1965,
       "complete": true,
       "note": "pages=24, stopped by: end"
+    },
+    "Palletfly": {
+      "items": 7063,
+      "complete": true,
+      "note": "stopped by: end"
     },
     "Pokebreak": {
       "items": 697,
