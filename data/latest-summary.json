@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2027-01-01T14:51:17.679Z",
-  "finishedAtKzt": "01.01.2027 19:51 KZT",
+  "finishedAt": "2027-01-01T15:51:35.931Z",
+  "finishedAtKzt": "01.01.2027 20:51 KZT",
   "durationMin": 20,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
@@ -20,7 +20,7 @@
     "cs": 192,
     "pb": 697,
     "mc": 1352,
-    "inn": 1926,
+    "inn": 1937,
     "dk": 552,
     "ew": 3887,
     "kd": 0,
@@ -58,7 +58,7 @@
       "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
     },
     "Innelec": {
-      "items": 1926,
+      "items": 1937,
       "complete": true,
       "note": "pages=19, stopped by: end"
     },
@@ -105,7 +105,7 @@
     "Elbenwald": {
       "items": 3887,
       "complete": true,
-      "note": "products in sitemap=37353, opened 186 of 186, gone=0, failed=0, pauses after 429: 3"
+      "note": "products in sitemap=37353, opened 186 of 186, gone=0, failed=0, pauses after 429: 4"
     }
   },
   "dbTotals": {
