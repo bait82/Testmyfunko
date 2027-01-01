@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2027-01-01T06:51:38.466Z",
-  "finishedAtKzt": "01.01.2027 11:51 KZT",
+  "finishedAt": "2027-01-01T07:51:39.870Z",
+  "finishedAtKzt": "01.01.2027 12:51 KZT",
   "durationMin": 20,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
@@ -18,24 +18,29 @@
     "ds": 5914,
     "rx": 0,
     "cs": 192,
-    "pb": 697,
+    "pb": 0,
     "mc": 1352,
-    "inn": 1940,
+    "inn": 1929,
     "dk": 552,
-    "ew": 3886,
+    "ew": 3887,
     "kd": 0,
-    "ibs": 6645
+    "ibs": 0
   },
   "shops": {
+    "IBS": {
+      "items": 0,
+      "complete": false,
+      "note": "key HTTP 403"
+    },
+    "Pokebreak": {
+      "items": 0,
+      "complete": false,
+      "note": "pages=0, stopped by: HTTP 403"
+    },
     "Heo": {
       "items": 2920,
       "complete": true,
       "note": "Me57_FCoS+0: 1042; Me57_FPrO+0: 93; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 240"
-    },
-    "IBS": {
-      "items": 6645,
-      "complete": false,
-      "note": "the shop gives only the newest 1000 per search; \"08896989\": 2 of 2; \"08896988\": 2 of 2; \"0199014\": 2 of 2; \"Funko Pop Vinyl\": 1000 of 3595; \"Funko Pop Marvel\": 818 of 818; \"Funko Pop DC Comics\": 239 of 239; \"Funko Pop Star Wars\": 506 of 506; \"Funko Pop Disney\": 811 of 811; \"Funko Pop Animation\": 841 of 841; \"Funko Pop Movies\": 1000 of 5749; \"Funko Pop Television\": 462 of 462; \"Funko Pop Games\": 543 of 543; \"Funko Pop Rocks\": 889 of 889; \"Funko Pop Harry Potter\": 182 of 182; \"Funko Pop Pokemon\": 126 of 126; \"Funko Pop Keychain\": 391 of 391; \"Funko Pop Bitty\": 220 of 220; \"Funko Pop Deluxe\": 181 of 181; \"Funko Pop Sports\": 23 of 23"
     },
     "KnihyDobrovsky": {
       "items": 0,
@@ -58,7 +63,7 @@
       "note": "fetch failed"
     },
     "Innelec": {
-      "items": 1940,
+      "items": 1929,
       "complete": true,
       "note": "pages=19, stopped by: end"
     },
@@ -71,11 +76,6 @@
       "items": 1964,
       "complete": true,
       "note": "pages=24, stopped by: end"
-    },
-    "Pokebreak": {
-      "items": 697,
-      "complete": true,
-      "note": "pages=64, stopped by: end"
     },
     "DSModellismo Funko Pop": {
       "items": 3688,
@@ -103,20 +103,20 @@
       "note": "file from the extension"
     },
     "Elbenwald": {
-      "items": 3886,
+      "items": 3887,
       "complete": true,
-      "note": "products in sitemap=37358, opened 186 of 186, gone=0, failed=0, pauses after 429: 4"
+      "note": "products in sitemap=37353, opened 190 of 190, gone=0, failed=0, pauses after 429: 4"
     }
   },
   "dbTotals": {
-    "db404": 9978,
+    "db404": 9984,
     "withPhotos": 117,
     "withExtra": 2972,
-    "plainOnly": 6870,
+    "plainOnly": 6876,
     "limitedCount": 145,
     "eanDecodedCount": 1073,
     "eanDictSize": 11381
   },
-  "alertsSentCount": 0,
-  "boxOnlyUpdatesCount": 0
+  "alertsSentCount": 6,
+  "boxOnlyUpdatesCount": 6
 }
