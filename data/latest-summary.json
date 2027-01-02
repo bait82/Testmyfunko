@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2027-01-01T23:51:16.322Z",
-  "finishedAtKzt": "02.01.2027 04:51 KZT",
+  "finishedAt": "2027-01-02T00:51:36.769Z",
+  "finishedAtKzt": "02.01.2027 05:51 KZT",
   "durationMin": 20,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
@@ -16,11 +16,11 @@
     "pf": 7063,
     "heo": 2920,
     "ds": 5914,
-    "rx": 32,
+    "rx": 0,
     "cs": 191,
     "pb": 0,
     "mc": 1371,
-    "inn": 1933,
+    "inn": 2683,
     "dk": 552,
     "ew": 3887,
     "kd": 0,
@@ -31,11 +31,6 @@
       "items": 0,
       "complete": false,
       "note": "pages=0, stopped by: HTTP 403"
-    },
-    "Heo": {
-      "items": 2920,
-      "complete": true,
-      "note": "Me57_FCoS+0: 1043; Me57_FPrO+0: 93; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 239"
     },
     "IBS": {
       "items": 6648,
@@ -58,19 +53,24 @@
       "note": "products=1737, stopped by: end"
     },
     "Reflexshop": {
-      "items": 32,
-      "complete": true,
-      "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
+      "items": 0,
+      "complete": false,
+      "note": "fetch failed"
     },
-    "Innelec": {
-      "items": 1933,
+    "Heo": {
+      "items": 2920,
       "complete": true,
-      "note": "pages=19, stopped by: end"
+      "note": "Me57_FCoS+0: 1043; Me57_FPrO+0: 93; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 239"
     },
     "Palletfly": {
       "items": 7063,
       "complete": true,
       "note": "stopped by: end"
+    },
+    "Innelec": {
+      "items": 2683,
+      "complete": true,
+      "note": "pages=27, stopped by: end"
     },
     "DSModellismo preorders": {
       "items": 1965,
@@ -105,7 +105,7 @@
     "Elbenwald": {
       "items": 3887,
       "complete": true,
-      "note": "products in sitemap=37353, opened 186 of 186, gone=0, failed=0, pauses after 429: 3"
+      "note": "products in sitemap=37353, opened 186 of 186, gone=0, failed=0, pauses after 429: 4"
     }
   },
   "dbTotals": {
@@ -117,6 +117,6 @@
     "eanDecodedCount": 1073,
     "eanDictSize": 11381
   },
-  "alertsSentCount": 0,
+  "alertsSentCount": 7,
   "boxOnlyUpdatesCount": 0
 }
