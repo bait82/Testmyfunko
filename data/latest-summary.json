@@ -1,6 +1,6 @@
 {
-  "finishedAt": "2027-01-02T02:51:14.035Z",
-  "finishedAtKzt": "02.01.2027 07:51 KZT",
+  "finishedAt": "2027-01-02T03:51:31.348Z",
+  "finishedAtKzt": "02.01.2027 08:51 KZT",
   "durationMin": 20,
   "parallelShardsCompleted": 20,
   "isInitialBaseline": false,
@@ -14,19 +14,29 @@
   "stoppedByDeadline": false,
   "eanStats": {
     "pf": 7063,
-    "heo": 2920,
+    "heo": 2922,
     "ds": 5914,
     "rx": 32,
     "cs": 191,
-    "pb": 697,
+    "pb": 0,
     "mc": 1365,
-    "inn": 2677,
+    "inn": 1915,
     "dk": 552,
     "ew": 3887,
     "kd": 0,
     "ibs": 6648
   },
   "shops": {
+    "Pokebreak": {
+      "items": 0,
+      "complete": false,
+      "note": "pages=0, stopped by: HTTP 403"
+    },
+    "Heo": {
+      "items": 2922,
+      "complete": true,
+      "note": "Me57_FCoS+0: 1045; Me57_FPrO+0: 93; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 239"
+    },
     "IBS": {
       "items": 6648,
       "complete": false,
@@ -35,22 +45,17 @@
     "KnihyDobrovsky": {
       "items": 0,
       "complete": true,
-      "note": "products in sitemap=153078, Funko links=0, failed=0"
-    },
-    "Heo": {
-      "items": 2920,
-      "complete": true,
-      "note": "Me57_FCoS+0: 1043; Me57_FPrO+0: 93; Me57_O6+0: 800; Me57_O6+800: 800; Me57_O6+1600: 239"
-    },
-    "MysteryCollective": {
-      "items": 1365,
-      "complete": true,
-      "note": "products=1714, stopped by: end"
+      "note": "products in sitemap=153076, Funko links=0, failed=0"
     },
     "Coolshop": {
       "items": 191,
       "complete": true,
       "note": ""
+    },
+    "MysteryCollective": {
+      "items": 1365,
+      "complete": true,
+      "note": "products=1714, stopped by: end"
     },
     "Reflexshop": {
       "items": 32,
@@ -58,24 +63,19 @@
       "note": "links in sitemap=713, opened=52, no data: {\"no Funko data\":20}"
     },
     "Innelec": {
-      "items": 2677,
+      "items": 1915,
       "complete": true,
-      "note": "pages=27, stopped by: end"
-    },
-    "DSModellismo preorders": {
-      "items": 1965,
-      "complete": true,
-      "note": "pages=24, stopped by: end"
+      "note": "pages=19, stopped by: end"
     },
     "Palletfly": {
       "items": 7063,
       "complete": true,
       "note": "stopped by: end"
     },
-    "Pokebreak": {
-      "items": 697,
+    "DSModellismo preorders": {
+      "items": 1965,
       "complete": true,
-      "note": "pages=64, stopped by: end"
+      "note": "pages=24, stopped by: end"
     },
     "DSModellismo Funko Pop": {
       "items": 3687,
@@ -105,7 +105,7 @@
     "Elbenwald": {
       "items": 3887,
       "complete": true,
-      "note": "products in sitemap=37333, opened 188 of 188, gone=0, failed=0, pauses after 429: 2"
+      "note": "products in sitemap=37330, opened 186 of 186, gone=0, failed=0, pauses after 429: 4"
     }
   },
   "dbTotals": {
